@@ -78,8 +78,15 @@ internal val PaletteDark = listOf(
     Color(0xFF1E3F6B), Color(0xFF452A63), Color(0xFF6B2340)
 )
 internal val FolderLight = listOf(
-    Color(0xFFE8B4E8), Color(0xFFA8C8F0), Color(0xFFE8C878), Color(0xFFB0A0E8),
-    Color(0xFFE89AB8), Color(0xFF88C8C8), Color(0xFF98D8B0), Color(0xFFE8A888)
+    Color(0xFF1E88E5), Color(0xFFE0457B), Color(0xFFF2A93B), Color(0xFF7B4DE0),
+    Color(0xFFE5484D), Color(0xFF12B5B0), Color(0xFF35B85A), Color(0xFFF2762E)
+)
+
+internal fun lighten(c: Color, f: Float) = Color(
+    red = c.red + (1f - c.red) * f,
+    green = c.green + (1f - c.green) * f,
+    blue = c.blue + (1f - c.blue) * f,
+    alpha = 1f
 )
 internal val FolderDark = listOf(
     Color(0xFF5A2A5A), Color(0xFF24406A), Color(0xFF6A5018), Color(0xFF3E2E6A),
