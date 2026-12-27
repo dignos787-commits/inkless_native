@@ -158,7 +158,7 @@ fun InklessApp(store: Store) {
                 containerColor = bg,
                 floatingActionButton = {
                     if (tab == 0) FloatingActionButton(
-                        modifier = Modifier.padding(bottom = 96.dp),
+                        modifier = Modifier.padding(bottom = 112.dp),
                         onClick = { editing = null; editorOpen = true },
                         containerColor = Color(0xFF3F74D6),
                         contentColor = Color.White,
@@ -203,7 +203,7 @@ fun InklessApp(store: Store) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(if (listView) 1 else 3),
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 92.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
@@ -272,7 +272,7 @@ fun InklessApp(store: Store) {
             }
 
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                GlassNavBar(tab = tab, onTab = { tab = it }, dark = dark)
+                LiquidNavBar(tab = tab, onTab = { tab = it }, dark = dark)
             }
 
             if (editorOpen) {
