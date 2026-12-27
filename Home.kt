@@ -31,9 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -74,7 +77,6 @@ internal fun TopBar(
     onQuery: (String) -> Unit,
     listView: Boolean,
     onToggleView: () -> Unit,
-    sortByTitle: Boolean,
     onSortClick: () -> Unit,
     onMenu: () -> Unit,
     pill: Color,
@@ -425,5 +427,79 @@ internal fun NoteCard(
                 maxLines = if (wide) 6 else 14
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SortSheet(
+    current: Int,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit,
+    fg: Color,
+    muted: Color,
+    sheetBg: Color
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetBg,
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 12.dp, bottom = 4.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(muted.copy(alpha = 0.45f))
+            )
+        }
+    ) {
+        SortSheetContent(current, onPick, fg)
+    }
+}
+
+@Composable
+internal fun SortSheetContent(current: Int, onPick: (Int) -> Unit, fg: Color) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 28.dp)
+    ) {
+        Text(
+            "Sort by",
+            color = fg,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
+        )
+        SortRow("Custom (default)", current == 0, fg) { onPick(0) }
+        SortRow("Date created", current == 1, fg) { onPick(1) }
+        SortRow("Date modified", current == 2, fg) { onPick(2) }
+    }
+}
+
+@Composable
+private fun SortRow(label: String, selected: Boolean, fg: Color, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Color(0x1AFFFFFF) else Color.Transparent)
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(30.dp)) {
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+        Text(label, color = fg, fontSize = 15.sp)
     }
 }
