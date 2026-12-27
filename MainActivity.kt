@@ -158,6 +158,7 @@ fun InklessApp(store: Store) {
                 containerColor = bg,
                 floatingActionButton = {
                     if (tab == 0) FloatingActionButton(
+                        modifier = Modifier.padding(bottom = 96.dp),
                         onClick = { editing = null; editorOpen = true },
                         containerColor = Color(0xFF3F74D6),
                         contentColor = Color.White,
