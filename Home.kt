@@ -62,6 +62,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.alpha
@@ -71,6 +74,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -344,6 +348,275 @@ internal fun FolderTile(
     }
 }
 
+
+@Composable
+internal fun FoldersPage(
+    folders: List<Folder>,
+    notes: List<Note>,
+    dark: Boolean,
+    fg: Color,
+    muted: Color,
+    onOpenFolder: (Folder) -> Unit,
+    onNewFolder: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Folders", color = fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable { onNewFolder() },
+                contentAlignment = Alignment.Center
+            ) { PlusIcon(fg, 17.dp) }
+        }
+        if (folders.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No folders yet", color = muted, fontSize = 14.sp)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 110.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(folders, key = { it.id }) { f ->
+                    FolderTile(
+                        f = f,
+                        count = notes.count { it.folderId == f.id },
+                        dark = dark,
+                        fg = fg,
+                        muted = muted,
+                        onClick = { onOpenFolder(f) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GraphPage(fg: Color, muted: Color) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Text(
+            "Graph",
+            color = fg,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)
+        )
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Graph view comes next", color = muted, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+internal fun ProfilePage(
+    noteCount: Int,
+    folderCount: Int,
+    fg: Color,
+    muted: Color,
+    cardBg: Color,
+    cardBrd: Color
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Text(
+            "Profile",
+            color = fg,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 14.dp, bottom = 14.dp)
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(cardBg)
+                .border(1.dp, cardBrd, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF3F74D6).copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) { IosProfileIcon(Color(0xFF6E9BE8), 22.dp) }
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("Inkless", color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("$noteCount notes, $folderCount folders", color = muted, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        for (row in listOf("Backup & restore", "Appearance", "Folders", "About Inkless")) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { }
+                    .padding(vertical = 15.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(row, color = fg, fontSize = 15.sp)
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.size(10.dp)) {
+                    Canvas(Modifier.size(10.dp)) {
+                        val w = size.width
+                        val t = w * 0.16f
+                        drawLine(fg.copy(alpha = 0.5f), Offset(0f, 0f), Offset(w * 0.5f, w * 0.5f), strokeWidth = t, cap = StrokeCap.Round)
+                        drawLine(fg.copy(alpha = 0.5f), Offset(w, 0f), Offset(w * 0.5f, w * 0.5f), strokeWidth = t, cap = StrokeCap.Round)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GlassNavBar(
+    tab: Int,
+    onTab: (Int) -> Unit,
+    dark: Boolean
+) {
+    val glassTop = if (dark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.85f)
+    val glassBot = if (dark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.55f)
+    val brdTop = if (dark) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.95f)
+    val brdBot = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.45f)
+    val on = if (dark) Color(0xFFF6F8FC) else Color(0xFF14161A)
+    val off = if (dark) Color(0xFF9CA6B2) else Color(0xFF6A7076)
+    val bubble = if (dark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.92f)
+    val shape = RoundedCornerShape(32.dp)
+    val bubbleShape = RoundedCornerShape(23.dp)
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp, end = 34.dp, bottom = 24.dp)
+            .height(64.dp)
+    ) {
+        val slot = maxWidth / 4
+        val bubbleW = 54.dp
+        val target = slot * tab + (slot - bubbleW) / 2
+        val x by animateDpAsState(
+            targetValue = target,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .shadow(16.dp, shape, clip = false)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(glassTop, glassBot)))
+                .border(1.dp, Brush.verticalGradient(listOf(brdTop, brdBot)), shape)
+        )
+        Box(
+            Modifier
+                .offset(x = x, y = 9.dp)
+                .size(bubbleW, 46.dp)
+                .clip(bubbleShape)
+                .background(bubble)
+                .border(1.dp, Color.White.copy(alpha = if (dark) 0.24f else 0.9f), bubbleShape)
+        )
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            for (i in 0 until 4) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onTab(i) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val tint = if (tab == i) on else off
+                        when (i) {
+                            0 -> IosHomeIcon(tint, 24.dp)
+                            1 -> IosFolderIcon(tint, 24.dp)
+                            2 -> IosGraphIcon(tint, 24.dp)
+                            else -> IosProfileIcon(tint, 24.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IosHomeIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.50f, h * 0.09f)
+            lineTo(w * 0.88f, h * 0.42f)
+            lineTo(w * 0.88f, h * 0.86f)
+            lineTo(w * 0.12f, h * 0.86f)
+            lineTo(w * 0.12f, h * 0.42f)
+            close()
+        }
+        drawPath(p, tint)
+        drawPath(p, tint, style = Stroke(width = w * 0.15f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun IosFolderIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.11f, h * 0.27f)
+            lineTo(w * 0.36f, h * 0.27f)
+            lineTo(w * 0.44f, h * 0.39f)
+            lineTo(w * 0.89f, h * 0.39f)
+            lineTo(w * 0.89f, h * 0.83f)
+            lineTo(w * 0.11f, h * 0.83f)
+            close()
+        }
+        drawPath(p, tint)
+        drawPath(p, tint, style = Stroke(width = w * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun IosGraphIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val a = Offset(w * 0.21f, h * 0.28f)
+        val b = Offset(w * 0.79f, h * 0.28f)
+        val c = Offset(w * 0.50f, h * 0.80f)
+        drawLine(tint, a, b, strokeWidth = w * 0.11f, cap = StrokeCap.Round)
+        drawLine(tint, a, c, strokeWidth = w * 0.11f, cap = StrokeCap.Round)
+        drawLine(tint, b, c, strokeWidth = w * 0.11f, cap = StrokeCap.Round)
+        drawCircle(tint, w * 0.19f, a)
+        drawCircle(tint, w * 0.19f, b)
+        drawCircle(tint, w * 0.19f, c)
+    }
+}
+
+@Composable
+private fun IosProfileIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawCircle(tint, w * 0.19f, Offset(w * 0.50f, h * 0.29f))
+        val body = Path().apply {
+            moveTo(w * 0.13f, h * 0.90f)
+            quadraticBezierTo(w * 0.15f, h * 0.56f, w * 0.50f, h * 0.56f)
+            quadraticBezierTo(w * 0.85f, h * 0.56f, w * 0.87f, h * 0.90f)
+            close()
+        }
+        drawPath(body, tint)
+        drawPath(body, tint, style = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
 
 @Composable
 internal fun SectionLabel(text: String, muted: Color) {
