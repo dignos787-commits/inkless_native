@@ -117,8 +117,8 @@ fun InklessApp(store: Store) {
     var editorOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var listView by remember { mutableStateOf(false) }
-    var sortByTitle by remember { mutableStateOf(false) }
-    var sortMenu by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(0) }
+    var sortOpen by remember { mutableStateOf(false) }
     var foldersOpen by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
     var newFolderOpen by remember { mutableStateOf(false) }
@@ -133,13 +133,16 @@ fun InklessApp(store: Store) {
     fun persistNotes() = store.saveNotes(notes)
     fun persistFolders() = store.saveFolders(folders)
 
-    val shown = notes.filter {
+    val ordered = when (sortMode) {
+        1 -> notes.sortedByDescending { it.id }
+        2 -> notes.sortedByDescending { it.updated }
+        else -> notes.toList()
+    }
+    val shown = ordered.filter {
         query.isBlank() || it.title.contains(query, true) || it.body.contains(query, true)
     }
-    val pinned = if (sortByTitle) shown.filter { it.pinned }.sortedBy { it.title.lowercase() }
-                 else shown.filter { it.pinned }.sortedByDescending { it.updated }
-    val others = if (sortByTitle) shown.filter { !it.pinned }.sortedBy { it.title.lowercase() }
-                 else shown.filter { !it.pinned }.sortedByDescending { it.updated }
+    val pinned = shown.filter { it.pinned }
+    val others = shown.filter { !it.pinned }
 
     MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
         Box(Modifier.fillMaxSize().background(bg)) {
@@ -162,24 +165,13 @@ fun InklessApp(store: Store) {
                         onQuery = { query = it },
                         listView = listView,
                         onToggleView = { listView = !listView },
-                        sortByTitle = sortByTitle,
-                        onSortClick = { sortMenu = true },
+                        onSortClick = { sortOpen = true },
                         onMenu = { drawerOpen = true },
                         pill = pill,
                         fg = fg,
                         muted = muted,
                         dark = dark
                     )
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (sortByTitle) "\u2713 Title" else "Title") },
-                            onClick = { sortByTitle = true; sortMenu = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (!sortByTitle) "\u2713 Last edited" else "Last edited") },
-                            onClick = { sortByTitle = false; sortMenu = false }
-                        )
-                    }
 
                     if (shown.isEmpty() && folders.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -280,6 +272,17 @@ fun InklessApp(store: Store) {
                     noteCount = notes.size,
                     onClose = { drawerOpen = false },
                     onNewFolder = { drawerOpen = false; newFolderOpen = true }
+                )
+            }
+
+            if (sortOpen) {
+                SortSheet(
+                    current = sortMode,
+                    onPick = { sortMode = it; sortOpen = false },
+                    onDismiss = { sortOpen = false },
+                    fg = fg,
+                    muted = muted,
+                    sheetBg = if (dark) Color(0xFF1B1D21) else Color(0xFFFFFFFF)
                 )
             }
 
