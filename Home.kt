@@ -1,0 +1,429 @@
+package inkless.pilot
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+
+@Composable
+internal fun TopBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    listView: Boolean,
+    onToggleView: () -> Unit,
+    sortByTitle: Boolean,
+    onSortClick: () -> Unit,
+    onMenu: () -> Unit,
+    pill: Color,
+    fg: Color,
+    muted: Color,
+    dark: Boolean
+) {
+    val btnBg = if (dark) Color(0xFF26282D) else Color(0xFFE3E6EA)
+    val btnBrd = if (dark) Color(0xFF3A3D43) else Color(0xFFD5D9DE)
+    val avatarRing = Color(0xFF8FB6E8)
+    val gridTint = if (dark) Color(0xFFA9C7F2) else Color(0xFF3F74D6)
+    val avatarBg = if (dark) Color(0xFF16233A) else Color(0xFFE8F0FC)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 10.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onMenu, modifier = Modifier.size(40.dp)) {
+            MenuIcon(fg, 22.dp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(30.dp))
+                .background(pill)
+                .padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = "Search",
+                tint = muted,
+                modifier = Modifier.size(21.dp)
+            )
+            TextField(
+                value = query,
+                onValueChange = onQuery,
+                placeholder = { Text("Search Inkless", color = muted, fontSize = 15.sp, maxLines = 1, softWrap = false) },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = fg, fontSize = 15.sp),
+                singleLine = true,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(btnBg)
+                    .border(1.dp, btnBrd, RoundedCornerShape(14.dp))
+                    .clickable { onToggleView() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (listView) ListIcon(gridTint, 20.dp) else GridIcon(gridTint, 20.dp)
+            }
+            IconButton(onClick = onSortClick, modifier = Modifier.size(44.dp)) {
+                SortIcon(fg, 20.dp)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(avatarBg)
+                .border(1.5.dp, avatarRing, CircleShape)
+                .clickable { onMenu() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("S", color = avatarRing, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+
+@Composable
+internal fun FoldersBlock(
+    folders: List<Folder>,
+    notes: List<Note>,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onNewFolder: () -> Unit,
+    onOpenFolder: (Folder) -> Unit,
+    dark: Boolean,
+    fg: Color,
+    muted: Color
+) {
+    val limit = if (expanded) folders.size else minOf(8, folders.size)
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Folders",
+                color = fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onNewFolder, modifier = Modifier.size(30.dp)) {
+                PlusIcon(fg, 15.dp)
+            }
+        }
+        var i = 0
+        while (i < limit) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                for (j in 0 until 4) {
+                    val f = folders.getOrNull(i + j)
+                    Box(Modifier.weight(1f)) {
+                        if (f != null) {
+                            FolderTile(
+                                f = f,
+                                count = notes.count { it.folderId == f.id },
+                                dark = dark,
+                                fg = fg,
+                                muted = muted,
+                                onClick = { onOpenFolder(f) }
+                            )
+                        }
+                    }
+                }
+            }
+            i += 4
+        }
+        if (folders.size > 8) {
+            Text(
+                if (expanded) "Show less" else "Show more",
+                color = Color(0xFF6E9BE8),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onExpand() }
+                    .padding(vertical = 6.dp)
+            )
+        }
+    }
+}
+
+
+@Composable
+internal fun FolderTile(
+    f: Folder,
+    count: Int,
+    dark: Boolean,
+    fg: Color,
+    muted: Color,
+    onClick: () -> Unit
+) {
+    val base = if (dark) FolderDark[f.color % FolderDark.size] else FolderLight[f.color % FolderLight.size]
+    Column(
+        Modifier.fillMaxWidth().clickable { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(base)
+        ) {
+            Text(
+                f.emoji,
+                fontSize = 22.sp,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 5.dp)
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.46f)
+                    .background(Color.White.copy(alpha = 0.14f))
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            f.name,
+            color = fg,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text("$count notes", color = muted, fontSize = 10.sp, maxLines = 1)
+    }
+}
+
+
+@Composable
+internal fun SectionLabel(text: String, muted: Color) {
+    Text(
+        text,
+        color = muted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.sp,
+        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+    )
+}
+
+
+@Composable
+internal fun MenuIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.width
+        val t = s * 0.11f
+        drawLine(tint, Offset(0f, s * 0.16f), Offset(s, s * 0.16f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, s * 0.5f), Offset(s, s * 0.5f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, s * 0.84f), Offset(s, s * 0.84f), strokeWidth = t, cap = StrokeCap.Round)
+    }
+}
+
+
+@Composable
+internal fun PlusIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.width
+        val t = s * 0.12f
+        drawLine(tint, Offset(s * 0.5f, 0f), Offset(s * 0.5f, s), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, s * 0.5f), Offset(s, s * 0.5f), strokeWidth = t, cap = StrokeCap.Round)
+    }
+}
+
+
+@Composable
+internal fun GridIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.width
+        val gap = s * 0.16f
+        val b = (s - gap) / 2f
+        val r = androidx.compose.ui.geometry.CornerRadius(b * 0.32f)
+        drawRoundRect(tint, Offset(0f, 0f), androidx.compose.ui.geometry.Size(b, b), r)
+        drawRoundRect(tint, Offset(b + gap, 0f), androidx.compose.ui.geometry.Size(b, b), r)
+        drawRoundRect(tint, Offset(0f, b + gap), androidx.compose.ui.geometry.Size(b, b), r)
+        drawRoundRect(tint, Offset(b + gap, b + gap), androidx.compose.ui.geometry.Size(b, b), r)
+    }
+}
+
+
+@Composable
+internal fun ListIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.width
+        val t = s * 0.12f
+        drawLine(tint, Offset(0f, s * 0.2f), Offset(s, s * 0.2f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, s * 0.5f), Offset(s, s * 0.5f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, s * 0.8f), Offset(s, s * 0.8f), strokeWidth = t, cap = StrokeCap.Round)
+    }
+}
+
+
+@Composable
+internal fun SortIcon(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.width
+        val t = s * 0.11f
+        drawLine(tint, Offset(s * 0.3f, s * 0.9f), Offset(s * 0.3f, s * 0.12f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.14f, s * 0.28f), Offset(s * 0.3f, s * 0.12f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.46f, s * 0.28f), Offset(s * 0.3f, s * 0.12f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.7f, s * 0.1f), Offset(s * 0.7f, s * 0.88f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.54f, s * 0.72f), Offset(s * 0.7f, s * 0.88f), strokeWidth = t, cap = StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.86f, s * 0.72f), Offset(s * 0.7f, s * 0.88f), strokeWidth = t, cap = StrokeCap.Round)
+    }
+}
+
+
+@Composable
+internal fun PinIcon(tint: Color, filled: Boolean, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val head = Path().apply {
+            moveTo(w * 0.32f, h * 0.12f)
+            lineTo(w * 0.68f, h * 0.12f)
+            lineTo(w * 0.60f, h * 0.44f)
+            lineTo(w * 0.78f, h * 0.58f)
+            lineTo(w * 0.22f, h * 0.58f)
+            lineTo(w * 0.40f, h * 0.44f)
+            close()
+        }
+        if (filled) {
+            drawPath(head, color = tint)
+        } else {
+            drawPath(head, color = tint, style = Stroke(width = w * 0.09f))
+        }
+        drawLine(
+            tint,
+            Offset(w * 0.5f, h * 0.56f),
+            Offset(w * 0.5f, h * 0.9f),
+            strokeWidth = w * 0.09f,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+
+@Composable
+internal fun NoteCard(
+    n: Note,
+    dark: Boolean,
+    cardBg: Color,
+    cardBrd: Color,
+    fg: Color,
+    wide: Boolean,
+    onOpen: () -> Unit
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val coloured = n.color in 1..6
+    val bg = when {
+        !coloured -> cardBg
+        dark -> PaletteDark[n.color - 1]
+        else -> PaletteLight[n.color - 1]
+    }
+    val text = if (coloured && dark) Color(0xFFF0EEF2) else fg
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, if (coloured) Color.Transparent else cardBrd, shape)
+            .clickable { onOpen() }
+            .padding(if (wide) 15.dp else 12.dp)
+    ) {
+        if (n.title.isNotBlank()) {
+            Text(
+                n.title,
+                color = text,
+                fontSize = if (wide) 15.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = if (wide) 2 else 6
+            )
+        }
+        if (n.body.isNotBlank()) {
+            if (n.title.isNotBlank()) Spacer(Modifier.height(6.dp))
+            Text(
+                n.body,
+                color = text.copy(alpha = 0.88f),
+                fontSize = if (wide) 13.5.sp else 12.5.sp,
+                maxLines = if (wide) 6 else 14
+            )
+        }
+    }
+}
