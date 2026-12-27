@@ -129,6 +129,7 @@ fun InklessApp(store: Store) {
     var foldersOpen by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
     var newFolderOpen by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(0) }
 
     val bg = if (dark) Color(0xFF0C0C0E) else Color(0xFFF6F8FA)
     val fg = if (dark) Color(0xFFECEEF2) else Color(0xFF1A1C1F)
@@ -156,7 +157,7 @@ fun InklessApp(store: Store) {
             Scaffold(
                 containerColor = bg,
                 floatingActionButton = {
-                    FloatingActionButton(
+                    if (tab == 0) FloatingActionButton(
                         onClick = { editing = null; editorOpen = true },
                         containerColor = Color(0xFF3F74D6),
                         contentColor = Color.White,
@@ -167,6 +168,7 @@ fun InklessApp(store: Store) {
                 }
             ) { pad ->
                 Column(Modifier.fillMaxSize().padding(pad)) {
+                    if (tab == 0) {
                     TopBar(
                         query = query,
                         onQuery = { query = it },
@@ -243,7 +245,33 @@ fun InklessApp(store: Store) {
                             }
                         }
                     }
+                                    } else if (tab == 1) {
+                        FoldersPage(
+                            folders = folders,
+                            notes = notes,
+                            dark = dark,
+                            fg = fg,
+                            muted = muted,
+                            onOpenFolder = { f -> query = f.name; tab = 0 },
+                            onNewFolder = { newFolderOpen = true }
+                        )
+                    } else if (tab == 2) {
+                        GraphPage(fg = fg, muted = muted)
+                    } else {
+                        ProfilePage(
+                            noteCount = notes.size,
+                            folderCount = folders.size,
+                            fg = fg,
+                            muted = muted,
+                            cardBg = cardBg,
+                            cardBrd = cardBrd
+                        )
+                    }
                 }
+            }
+
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                GlassNavBar(tab = tab, onTab = { tab = it }, dark = dark)
             }
 
             if (editorOpen) {
