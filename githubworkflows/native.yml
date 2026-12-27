@@ -14,56 +14,15 @@ jobs:
           java-version: 17
 
       - name: Restore debug keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          base64 -d > "$GITHUB_WORKSPACE/debug.keystore" <<'KEYSTORE_B64'
-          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
-          KEYSTORE_B64
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "KEYSTORE_BASE64 secret is missing or empty. Add it in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/debug.keystore"
+          ls -l "$GITHUB_WORKSPACE/debug.keystore"
           keytool -list -v -keystore "$GITHUB_WORKSPACE/debug.keystore" -storepass android | grep -E "Alias name|SHA256"
 
       - uses: gradle/actions/setup-gradle@v3
