@@ -168,7 +168,7 @@ internal fun NewFolderDialog(
                                 .weight(1f)
                                 .aspectRatio(1f)
                                 .clip(CircleShape)
-                                .background(if (dark) FolderDark[i] else FolderLight[i])
+                                .background(FolderLight[i])
                                 .border(
                                     if (color == i) 2.dp else 1.dp,
                                     if (color == i) Color.White.copy(alpha = 0.85f) else Color.Transparent,
