@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -57,10 +60,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -210,21 +219,60 @@ internal fun FoldersBlock(
             i += 4
         }
         if (folders.size > 8) {
-            Text(
-                if (expanded) "Show less" else "Show more",
-                color = Color(0xFF6E9BE8),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
+            Row(
+                Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onExpand() }
-                    .padding(vertical = 6.dp)
-            )
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (expanded) "Show less" else "Show more",
+                    color = Color(0xFF8FB6E8),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.width(6.dp))
+                ChevronIcon(Color(0xFF8FB6E8), 12.dp, !expanded)
+            }
         }
     }
 }
 
+
+private fun pocketPath(w: Float, h: Float): Path = Path().apply {
+    moveTo(0f, h * 0.40f)
+    lineTo(w * 0.22f, h * 0.40f)
+    lineTo(w * 0.42f, h * 0.53f)
+    lineTo(w, h * 0.53f)
+    lineTo(w, h)
+    lineTo(0f, h)
+    close()
+}
+
+private fun pocketShape(): Shape = GenericShape { s, _ ->
+    moveTo(0f, s.height * 0.40f)
+    lineTo(s.width * 0.22f, s.height * 0.40f)
+    lineTo(s.width * 0.42f, s.height * 0.53f)
+    lineTo(s.width, s.height * 0.53f)
+    lineTo(s.width, s.height)
+    lineTo(0f, s.height)
+    close()
+}
+
+private fun abovePocketShape(): Shape = GenericShape { s, _ ->
+    fillType = PathFillType.EvenOdd
+    addRect(Rect(0f, 0f, s.width, s.height))
+    moveTo(0f, s.height * 0.40f)
+    lineTo(s.width * 0.22f, s.height * 0.40f)
+    lineTo(s.width * 0.42f, s.height * 0.53f)
+    lineTo(s.width, s.height * 0.53f)
+    lineTo(s.width, s.height)
+    lineTo(0f, s.height)
+    close()
+}
 
 @Composable
 internal fun FolderTile(
@@ -235,41 +283,64 @@ internal fun FolderTile(
     muted: Color,
     onClick: () -> Unit
 ) {
-    val base = if (dark) FolderDark[f.color % FolderDark.size] else FolderLight[f.color % FolderLight.size]
+    val back = FolderLight[f.color % FolderLight.size]
+    val page = Color(0xFFF7F9FC)
+    val pocketShapeV = remember { pocketShape() }
+    val aboveShape = remember { abovePocketShape() }
     Column(
         Modifier.fillMaxWidth().clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
+        BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(base)
+                .clip(RoundedCornerShape(24.dp))
         ) {
-            Text(
-                f.emoji,
-                fontSize = 22.sp,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 5.dp)
-            )
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.46f)
-                    .background(Color.White.copy(alpha = 0.14f))
-            )
+            val th = maxHeight
+            Canvas(Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+                drawRoundRect(
+                    brush = Brush.verticalGradient(listOf(lighten(back, 0.28f), back)),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.26f)
+                )
+            }
+            Box(Modifier.matchParentSize().clip(aboveShape)) {
+                Text(
+                    f.emoji,
+                    fontSize = 34.sp,
+                    modifier = Modifier.align(Alignment.Center).offset(y = -th * 0.10f)
+                )
+            }
+            Canvas(Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+                drawPath(
+                    pocketPath(w, h),
+                    Brush.verticalGradient(listOf(lighten(back, 0.42f), lighten(back, 0.22f)))
+                )
+            }
+            Box(Modifier.matchParentSize().clip(pocketShapeV)) {
+                Box(Modifier.matchParentSize().blur(3.dp).alpha(0.55f)) {
+                    Text(
+                        f.emoji,
+                        fontSize = 34.sp,
+                        modifier = Modifier.align(Alignment.Center).offset(y = -th * 0.10f)
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             f.name,
             color = fg,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text("$count notes", color = muted, fontSize = 10.sp, maxLines = 1)
+        Text("$count notes", color = muted, fontSize = 10.5.sp, maxLines = 1)
     }
 }
 
@@ -501,5 +572,21 @@ private fun SortRow(label: String, selected: Boolean, fg: Color, onClick: () -> 
             }
         }
         Text(label, color = fg, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun ChevronIcon(tint: Color, size: Dp, down: Boolean) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val t = w * 0.16f
+        if (down) {
+            drawLine(tint, Offset(0f, h * 0.3f), Offset(w * 0.5f, h * 0.75f), strokeWidth = t, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w, h * 0.3f), Offset(w * 0.5f, h * 0.75f), strokeWidth = t, cap = StrokeCap.Round)
+        } else {
+            drawLine(tint, Offset(0f, h * 0.7f), Offset(w * 0.5f, h * 0.25f), strokeWidth = t, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w, h * 0.7f), Offset(w * 0.5f, h * 0.25f), strokeWidth = t, cap = StrokeCap.Round)
+        }
     }
 }
