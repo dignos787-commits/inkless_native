@@ -53,6 +53,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +63,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -479,120 +483,186 @@ internal fun ProfilePage(
 }
 
 @Composable
+private fun LineHome(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.50f, h * 0.12f)
+            lineTo(w * 0.90f, h * 0.45f)
+            lineTo(w * 0.90f, h * 0.88f)
+            lineTo(w * 0.10f, h * 0.88f)
+            lineTo(w * 0.10f, h * 0.45f)
+            close()
+        }
+        drawPath(p, tint, style = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun LineFolder(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.10f, h * 0.24f)
+            lineTo(w * 0.38f, h * 0.24f)
+            lineTo(w * 0.47f, h * 0.38f)
+            lineTo(w * 0.90f, h * 0.38f)
+            lineTo(w * 0.90f, h * 0.84f)
+            lineTo(w * 0.10f, h * 0.84f)
+            close()
+        }
+        drawPath(p, tint, style = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun LineGraph(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val a = Offset(w * 0.22f, h * 0.26f)
+        val b = Offset(w * 0.78f, h * 0.26f)
+        val c = Offset(w * 0.50f, h * 0.78f)
+        drawLine(tint, a, b, strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+        drawLine(tint, a, c, strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+        drawLine(tint, b, c, strokeWidth = w * 0.08f, cap = StrokeCap.Round)
+        drawCircle(tint, w * 0.13f, a, style = Stroke(width = w * 0.08f))
+        drawCircle(tint, w * 0.13f, b, style = Stroke(width = w * 0.08f))
+        drawCircle(tint, w * 0.13f, c, style = Stroke(width = w * 0.08f))
+    }
+}
+
+@Composable
+private fun LineProfile(tint: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawCircle(tint, w * 0.17f, Offset(w * 0.50f, h * 0.28f), style = Stroke(width = w * 0.09f))
+        val body = Path().apply {
+            moveTo(w * 0.14f, h * 0.88f)
+            quadraticBezierTo(w * 0.16f, h * 0.56f, w * 0.50f, h * 0.56f)
+            quadraticBezierTo(w * 0.84f, h * 0.56f, w * 0.86f, h * 0.88f)
+        }
+        drawPath(body, tint, style = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
 internal fun GlassNavBar(
     tab: Int,
     onTab: (Int) -> Unit,
     dark: Boolean
 ) {
-    val shape = RoundedCornerShape(32.dp)
-    val bubbleShape = RoundedCornerShape(26.dp)
-    val on = if (dark) Color(0xFFFBFCFE) else Color(0xFF14161A)
-    val off = if (dark) Color(0xFFB6BFCA) else Color(0xFF5F6368)
-    val tintFill = if (dark) Color(0xFF080A0D).copy(alpha = 0.86f) else Color.White.copy(alpha = 0.55f)
-    val rimA = Color.White.copy(alpha = if (dark) 0.80f else 0.95f)
-    val rimB = Color.White.copy(alpha = if (dark) 0.10f else 0.35f)
-    val rimC = Color.White.copy(alpha = if (dark) 0.45f else 0.75f)
+    val pillShape = RoundedCornerShape(38.dp)
+    val markShape = RoundedCornerShape(26.dp)
+    val on = if (dark) Color(0xFFFDFDFF) else Color(0xFF12141A)
+    val off = if (dark) Color(0xFFD3DAE4) else Color(0xFF5B6069)
+    val names = listOf("Home", "Folders", "Graph", "Profile")
 
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(start = 30.dp, end = 30.dp, bottom = 30.dp)
-            .height(64.dp)
+            .padding(start = 26.dp, end = 26.dp, bottom = 28.dp)
+            .height(76.dp)
     ) {
         val slot = maxWidth / 4
-        val bubbleW = 64.dp
-        val target = slot * tab + (slot - bubbleW) / 2
+        val markW = slot - 10.dp
+        val markH = 62.dp
+        val target = slot * tab + 5.dp
+
         val x by animateDpAsState(
             targetValue = target,
-            animationSpec = spring(dampingRatio = 0.70f, stiffness = 330f)
+            animationSpec = spring(dampingRatio = 0.62f, stiffness = 220f)
         )
+        val lift = remember { Animatable(0f) }
+        var firstFrame by remember { mutableStateOf(true) }
+        LaunchedEffect(tab) {
+            if (firstFrame) { firstFrame = false; return@LaunchedEffect }
+            lift.snapTo(0f)
+            lift.animateTo(1f, tween(durationMillis = 140, easing = FastOutSlowInEasing))
+            lift.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 280f))
+        }
 
-        // smoked glass body
+        // thin glass pill
         Box(
             Modifier
                 .fillMaxSize()
-                .shadow(24.dp, shape, clip = false)
-                .clip(shape)
-                .background(tintFill)
-        )
-        // top sheen
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(30.dp)
-                .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                .shadow(16.dp, pillShape, clip = false)
+                .clip(pillShape)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = if (dark) 0.16f else 0.45f), Color.Transparent)
+                        listOf(
+                            Color.White.copy(alpha = if (dark) 0.10f else 0.65f),
+                            Color.White.copy(alpha = if (dark) 0.04f else 0.40f)
+                        )
                     )
                 )
         )
-        // crisp rim
         Box(
             Modifier
                 .fillMaxSize()
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (dark) 0.55f else 0.95f),
+                            Color.White.copy(alpha = if (dark) 0.16f else 0.45f)
+                        )
+                    ),
+                    pillShape
+                )
+        )
+
+        // sliding selection mark: lifts, travels, settles
+        Box(
+            Modifier
+                .offset(x = x, y = (-8).dp * lift.value)
+                .size(markW, markH)
+                .clip(markShape)
+                .background(Color.White.copy(alpha = if (dark) 0.16f else 0.55f))
+        )
+        Box(
+            Modifier
+                .offset(x = x, y = (-8).dp * lift.value)
+                .size(markW, markH)
                 .border(
                     1.2.dp,
-                    Brush.linearGradient(
-                        listOf(rimA, rimB, rimC),
-                        start = Offset(0f, 0f),
-                        end = Offset.Infinite
-                    ),
-                    shape
+                    Color.White.copy(alpha = if (dark) 0.55f else 0.85f),
+                    markShape
                 )
         )
 
-        // raised lens bubble
-        Box(
-            Modifier
-                .offset(x = x, y = (-9).dp)
-                .size(bubbleW, 82.dp)
-                .shadow(20.dp, bubbleShape, clip = false)
-                .clip(bubbleShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (dark) 0.26f else 0.55f),
-                            Color.White.copy(alpha = if (dark) 0.07f else 0.20f)
-                        )
-                    )
-                )
-        )
-        Box(
-            Modifier
-                .offset(x = x, y = (-9).dp)
-                .size(bubbleW, 82.dp)
-                .border(
-                    1.4.dp,
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.98f),
-                            Color.White.copy(alpha = 0.16f),
-                            Color.White.copy(alpha = 0.85f)
-                        )
-                    ),
-                    bubbleShape
-                )
-        )
-
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxSize()) {
             for (i in 0 until 4) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
+                Box(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxSize()
                             .clickable { onTab(i) },
-                        contentAlignment = Alignment.Center
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        val tint = if (tab == i) on else off
-                        val sz = if (tab == i) 26.dp else 23.dp
+                        val active = tab == i
+                        val tint = if (active) on else off
+                        val sz = 23.dp
                         when (i) {
-                            0 -> IosHomeIcon(tint, sz)
-                            1 -> IosFolderIcon(tint, sz)
-                            2 -> IosGraphIcon(tint, sz)
-                            else -> IosProfileIcon(tint, sz)
+                            0 -> LineHome(tint, sz)
+                            1 -> LineFolder(tint, sz)
+                            2 -> LineGraph(tint, sz)
+                            else -> LineProfile(tint, sz)
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = names[i],
+                            color = tint,
+                            fontSize = 9.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                        )
                     }
                 }
             }
