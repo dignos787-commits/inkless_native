@@ -484,45 +484,97 @@ internal fun GlassNavBar(
     onTab: (Int) -> Unit,
     dark: Boolean
 ) {
-    val glassTop = if (dark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.85f)
-    val glassBot = if (dark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.55f)
-    val brdTop = if (dark) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.95f)
-    val brdBot = if (dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.45f)
-    val on = if (dark) Color(0xFFF6F8FC) else Color(0xFF14161A)
-    val off = if (dark) Color(0xFF9CA6B2) else Color(0xFF6A7076)
-    val bubble = if (dark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.92f)
     val shape = RoundedCornerShape(32.dp)
-    val bubbleShape = RoundedCornerShape(23.dp)
+    val bubbleShape = RoundedCornerShape(26.dp)
+    val on = if (dark) Color(0xFFFBFCFE) else Color(0xFF14161A)
+    val off = if (dark) Color(0xFFB6BFCA) else Color(0xFF5F6368)
+    val tintFill = if (dark) Color(0xFF080A0D).copy(alpha = 0.86f) else Color.White.copy(alpha = 0.55f)
+    val rimA = Color.White.copy(alpha = if (dark) 0.80f else 0.95f)
+    val rimB = Color.White.copy(alpha = if (dark) 0.10f else 0.35f)
+    val rimC = Color.White.copy(alpha = if (dark) 0.45f else 0.75f)
 
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(start = 34.dp, end = 34.dp, bottom = 24.dp)
+            .padding(start = 30.dp, end = 30.dp, bottom = 30.dp)
             .height(64.dp)
     ) {
         val slot = maxWidth / 4
-        val bubbleW = 54.dp
+        val bubbleW = 64.dp
         val target = slot * tab + (slot - bubbleW) / 2
         val x by animateDpAsState(
             targetValue = target,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)
+            animationSpec = spring(dampingRatio = 0.70f, stiffness = 330f)
         )
+
+        // smoked glass body
         Box(
             Modifier
                 .fillMaxSize()
-                .shadow(16.dp, shape, clip = false)
+                .shadow(24.dp, shape, clip = false)
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(glassTop, glassBot)))
-                .border(1.dp, Brush.verticalGradient(listOf(brdTop, brdBot)), shape)
+                .background(tintFill)
+        )
+        // top sheen
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = if (dark) 0.16f else 0.45f), Color.Transparent)
+                    )
+                )
+        )
+        // crisp rim
+        Box(
+            Modifier
+                .fillMaxSize()
+                .border(
+                    1.2.dp,
+                    Brush.linearGradient(
+                        listOf(rimA, rimB, rimC),
+                        start = Offset(0f, 0f),
+                        end = Offset.Infinite
+                    ),
+                    shape
+                )
+        )
+
+        // raised lens bubble
+        Box(
+            Modifier
+                .offset(x = x, y = (-9).dp)
+                .size(bubbleW, 82.dp)
+                .shadow(20.dp, bubbleShape, clip = false)
+                .clip(bubbleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (dark) 0.26f else 0.55f),
+                            Color.White.copy(alpha = if (dark) 0.07f else 0.20f)
+                        )
+                    )
+                )
         )
         Box(
             Modifier
-                .offset(x = x, y = 9.dp)
-                .size(bubbleW, 46.dp)
-                .clip(bubbleShape)
-                .background(bubble)
-                .border(1.dp, Color.White.copy(alpha = if (dark) 0.24f else 0.9f), bubbleShape)
+                .offset(x = x, y = (-9).dp)
+                .size(bubbleW, 82.dp)
+                .border(
+                    1.4.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.98f),
+                            Color.White.copy(alpha = 0.16f),
+                            Color.White.copy(alpha = 0.85f)
+                        )
+                    ),
+                    bubbleShape
+                )
         )
+
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             for (i in 0 until 4) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -534,11 +586,12 @@ internal fun GlassNavBar(
                         contentAlignment = Alignment.Center
                     ) {
                         val tint = if (tab == i) on else off
+                        val sz = if (tab == i) 26.dp else 23.dp
                         when (i) {
-                            0 -> IosHomeIcon(tint, 24.dp)
-                            1 -> IosFolderIcon(tint, 24.dp)
-                            2 -> IosGraphIcon(tint, 24.dp)
-                            else -> IosProfileIcon(tint, 24.dp)
+                            0 -> IosHomeIcon(tint, sz)
+                            1 -> IosFolderIcon(tint, sz)
+                            2 -> IosGraphIcon(tint, sz)
+                            else -> IosProfileIcon(tint, sz)
                         }
                     }
                 }
