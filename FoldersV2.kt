@@ -1,5 +1,5 @@
 package inkless.pilot
-// FOLDERS V2
+// FOLDERS V3: the tree reads counts and previews from the database
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -16,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,13 +37,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+// how many notes of one folder the folder page holds at a time
+private const val FOLDER_PAGE = 60
 
 private var current by mutableStateOf(0L)
 private val opened = mutableStateMapOf<Long, Boolean>()
 
 private class Tree(
     val folders: List<Folder>,
-    val byFolder: Map<Long, List<Note>>,
+    val counts: Map<Long, Int>,
+    val preview: Map<Long, List<Note>>,
     val parents: Map<Long, Long>,
     val dark: Boolean,
     val fg: Color,
@@ -54,8 +61,9 @@ private class Tree(
     val line = if (dark) Color(0xFF5A5F6B) else Color(0xFFB9BCC4)
     fun parentOf(id: Long): Long = parents[id]?.takeIf { p -> folders.any { it.id == p } } ?: 0L
     fun kids(id: Long) = folders.filter { parentOf(it.id) == id }
-    fun files(id: Long) = byFolder[id] ?: emptyList()
-    fun count(id: Long): Int = files(id).size + kids(id).sumOf { count(it.id) }
+    fun files(id: Long) = preview[id] ?: emptyList()
+    fun inside(id: Long): Int = counts[id] ?: 0
+    fun count(id: Long): Int = inside(id) + kids(id).sumOf { count(it.id) }
 }
 
 @Composable
@@ -81,7 +89,7 @@ private fun Chevron(tint: Color, modifier: Modifier = Modifier, left: Boolean = 
 
 @Composable
 private fun FolderRow(t: Tree, f: Folder) {
-    val hasInside = t.kids(f.id).isNotEmpty() || t.files(f.id).isNotEmpty()
+    val hasInside = t.kids(f.id).isNotEmpty() || t.inside(f.id) > 0
     val open = opened[f.id] ?: true
     val turn by animateFloatAsState(if (open) 90f else 0f, tween(220))
     Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -153,20 +161,21 @@ private fun Branch(t: Tree, last: Boolean, content: @Composable () -> Unit) {
 private fun Children(t: Tree, id: Long, showFiles: Boolean = true) {
     val kids = t.kids(id)
     val all = if (showFiles) t.files(id) else emptyList()
+    val inside = if (showFiles) t.inside(id) else 0
     val files = all.take(3)
     Column {
         kids.forEachIndexed { i, f ->
             key(f.id) {
-                Branch(t, i == kids.lastIndex && all.isEmpty()) { Node(t, f) }
+                Branch(t, i == kids.lastIndex && inside == 0) { Node(t, f) }
             }
         }
         files.forEachIndexed { i, n ->
-            key(n.id) { Branch(t, i == files.lastIndex && all.size <= 3) { NoteRow(t, n) } }
+            key(n.id) { Branch(t, i == files.lastIndex && inside <= 3) { NoteRow(t, n) } }
         }
-        if (all.size > 3) {
+        if (inside > 3) {
             Branch(t, true) {
                 Box(Modifier.fillMaxWidth().height(48.dp).clickable { current = id }, contentAlignment = Alignment.CenterStart) {
-                    Text("+${all.size - 3} more", color = t.accent, fontSize = 14.sp)
+                    Text("+${inside - 3} more", color = t.accent, fontSize = 14.sp)
                 }
             }
         }
@@ -195,8 +204,10 @@ private fun AddButton(t: Tree, onClick: () -> Unit) {
 
 @Composable
 internal fun FoldersV2(
+    store: Store,
     folders: List<Folder>,
-    notes: List<Note>,
+    counts: Map<Long, Int>,
+    refreshKey: Int,
     dark: Boolean,
     fg: Color,
     muted: Color,
@@ -216,17 +227,61 @@ internal fun FoldersV2(
         }
     }
     var adding by remember { mutableStateOf(false) }
-    val byFolder by remember(notes) { derivedStateOf { notes.groupBy { it.folderId } } }
-    val t = Tree(folders, byFolder, parents, dark, fg, muted, onOpenNote)
+
+    // three notes per folder for the tree, never the whole table
+    var preview by remember { mutableStateOf<Map<Long, List<Note>>>(emptyMap()) }
+    LaunchedEffect(refreshKey, folders.size) {
+        preview = withContext(Dispatchers.IO) { store.previews(3) }
+    }
+
+    val t = Tree(folders, counts, preview, parents, dark, fg, muted, onOpenNote)
     val here = folders.firstOrNull { it.id == current }
+
+    // the notes of the folder that is open, one page at a time
+    var items by remember { mutableStateOf<List<Note>>(emptyList()) }
+    var more by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(current, refreshKey) {
+        if (current == 0L) {
+            items = emptyList()
+            more = false
+        } else {
+            val first = withContext(Dispatchers.IO) { store.page("", current, SORT_UPDATED, 0, FOLDER_PAGE) }
+            items = first
+            more = first.size >= FOLDER_PAGE
+        }
+    }
 
     BackHandler(enabled = here != null) { current = t.parentOf(current) }
 
     val slide = remember(current) { Animatable(1f) }
     LaunchedEffect(current) { slide.animateTo(0f, tween(260)) }
 
+    val listState = rememberLazyListState()
+    val atEnd by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= info.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(atEnd, items.size, more, current) {
+        if (atEnd && more && !loading && current != 0L) {
+            loading = true
+            val next = withContext(Dispatchers.IO) {
+                store.page("", current, SORT_UPDATED, items.size, FOLDER_PAGE)
+            }
+            if (current != 0L) {
+                items = items + next
+                more = next.size >= FOLDER_PAGE
+            }
+            loading = false
+        }
+    }
+
     LazyColumn(
-        Modifier.fillMaxSize().graphicsLayer {
+        state = listState,
+        modifier = Modifier.fillMaxSize().graphicsLayer {
             translationX = slide.value * 40.dp.toPx()
             alpha = 1f - slide.value
         },
@@ -238,7 +293,7 @@ internal fun FoldersV2(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Folders", color = fg, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                        val inside = folders.sumOf { t.files(it.id).size }
+                        val inside = folders.sumOf { counts[it.id] ?: 0 }
                         Text("${folders.size} folders · $inside notes", color = muted, fontSize = 13.sp)
                     }
                     AddButton(t) { adding = true }
@@ -299,11 +354,11 @@ internal fun FoldersV2(
                     ) { Children(t, here.id, showFiles = false) }
                 }
             }
-            if (t.kids(here.id).isEmpty() && t.files(here.id).isEmpty()) {
+            if (t.kids(here.id).isEmpty() && t.inside(here.id) == 0) {
                 item { Text("This folder is empty.", color = muted, fontSize = 14.sp) }
             }
-            // only the notes on screen are drawn
-            items(t.files(here.id), key = { "n${it.id}" }) { n ->
+            // only the notes on screen are drawn, one page at a time
+            items(items, key = { "n${it.id}" }) { n ->
                 Box(
                     Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(14.dp))
                         .padding(horizontal = 10.dp)
@@ -322,7 +377,7 @@ internal fun FoldersV2(
                 @Suppress("UNCHECKED_CAST")
                 val list = folders as MutableList<Folder>
                 list.add(Folder(id = id, name = name, color = color, emoji = emoji))
-                Store(context).saveFolders(list)
+                store.saveFolders(list)
                 val inside = here?.id
                 if (inside != null) {
                     parents[id] = inside
