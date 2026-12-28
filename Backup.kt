@@ -117,7 +117,8 @@ internal object InklessIO {
 
     // ------------------------------------------------------------------
     fun backup(context: Context, store: Store): String {
-        val notes = store.loadNotes()
+        store.awaitWrites()
+        val notes = store.allNotes()
         val folders = store.loadFolders()
         val parents = treePrefs(context).all
 
@@ -180,8 +181,8 @@ internal object InklessIO {
         if (notesArr == null) return null
         val foldersArr = root?.optJSONArray("folders") ?: JSONArray()
 
-        val byId = LinkedHashMap<Long, Note>()
-        for (n in store.loadNotes()) byId[n.id] = n
+        store.awaitWrites()
+        val existing = store.versions()
         val fById = LinkedHashMap<Long, Folder>()
         for (f in store.loadFolders()) fById[f.id] = f
 
@@ -241,6 +242,7 @@ internal object InklessIO {
         // ---- notes ----
         var added = 0
         var updated = 0
+        val writes = ArrayList<Note>()
         for (i in 0 until notesArr.length()) {
             val o = notesArr.optJSONObject(i) ?: continue
             val rawId = o.optString("id", "").trim()
@@ -255,12 +257,12 @@ internal object InklessIO {
             val rawFolder = o.optString("folder", "").trim()
             val folderId = if (rawFolder.isEmpty() || rawFolder == "null") 0L else idOf(rawFolder)
             val note = Note(id, title, body, color, updatedAt, pinned, folderId)
-            val old = byId[id]
+            val old = existing[id]
             if (old == null) {
-                byId[id] = note
+                writes.add(note)
                 added++
-            } else if (updatedAt > old.updated) {
-                byId[id] = note
+            } else if (updatedAt > old) {
+                writes.add(note)
                 updated++
             }
         }
@@ -292,12 +294,12 @@ internal object InklessIO {
             linkPrefs(context).edit().putString("links_v1", links.toString()).apply()
         }
 
-        store.saveNotes(byId.values.toList())
+        store.bulkUpsert(writes)
         store.saveFolders(fById.values.toList())
 
         val msg = "Restored. New notes: " + added + ", updated: " + updated +
             ", folders: " + fAdded + ", links: " + linkCount + "."
-        return Restored(byId.values.toList(), fById.values.toList(), msg)
+        return Restored(writes, fById.values.toList(), msg)
     }
 }
 
@@ -475,7 +477,7 @@ private fun BackupPage(
                         val text = context.contentResolver.openInputStream(uri)?.use {
                             it.bufferedReader().readText()
                         } ?: return@withContext null
-                        InklessIO.restore(context, store, text)
+                        InklessIO.restore(context, store, text)?.also { store.awaitWrites() }
                     } catch (e: Exception) {
                         null
                     }
