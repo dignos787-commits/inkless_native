@@ -1,11 +1,10 @@
 package inkless.pilot
-// HOME V2
+// HOME V3
 
 import android.content.Context
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -24,6 +23,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -32,14 +32,21 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private var navHidden by mutableStateOf(false)
 private var introDone = false
@@ -66,15 +73,20 @@ private fun Line(d: String, tint: Color, size: Int = 20, width: Float = 2f) {
     }
 }
 
+@OptIn(ExperimentalTextApi::class)
 @Composable
 private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted: Color, surface: Color) {
     val intro = remember { Animatable(if (introDone) 1f else 0f) }
     LaunchedEffect(Unit) {
-        intro.animateTo(1f, tween(1600, easing = LinearEasing))
+        if (!introDone) delay(350) // let the app finish opening first
+        intro.animateTo(1f, tween(1300, easing = LinearEasing))
         introDone = true
     }
-    val playing by remember { derivedStateOf { intro.value < 1f } }
     val hint = "Search Inkless"
+    val measurer = rememberTextMeasurer()
+    val layout = remember(muted) {
+        measurer.measure(AnnotatedString(hint), TextStyle(color = muted, fontSize = 16.sp))
+    }
 
     Row(
         Modifier
@@ -111,21 +123,24 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
             modifier = Modifier.weight(1f),
             decorationBox = { field ->
                 if (query.isEmpty()) {
-                    if (playing) {
-                        Row {
-                            hint.forEachIndexed { i, ch ->
-                                Text(
-                                    ch.toString(), color = muted, fontSize = 16.sp,
-                                    modifier = Modifier.graphicsLayer {
-                                        val t = ((intro.value - i * 0.035f) / 0.22f).coerceIn(0f, 1f)
-                                        val e = FastOutSlowInEasing.transform(t)
-                                        alpha = e
-                                        translationY = (1f - e) * 12.dp.toPx()
+                    Canvas(Modifier.fillMaxWidth().height(24.dp)) {
+                        val top = (size.height - layout.size.height) / 2f
+                        val p = intro.value
+                        if (p >= 1f) {
+                            drawText(layout, topLeft = Offset(0f, top))
+                        } else {
+                            for (i in hint.indices) {
+                                val t = ((p - i * 0.035f) / 0.3f).coerceIn(0f, 1f)
+                                if (t > 0f) {
+                                    val e = FastOutSlowInEasing.transform(t)
+                                    val box = layout.getBoundingBox(i)
+                                    clipRect(left = box.left, right = box.right) {
+                                        drawText(layout, topLeft = Offset(0f, top + (1f - e) * 10.dp.toPx()), alpha = e)
                                     }
-                                )
+                                }
                             }
                         }
-                    } else Text(hint, color = muted, fontSize = 16.sp)
+                    }
                 }
                 field()
             }
@@ -147,7 +162,7 @@ private fun Folders(
     var open by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Folders", color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("Folders", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Box(
                 Modifier.size(40.dp).clip(CircleShape).semantics { contentDescription = "New folder" }
                     .clickable { onNewFolder() },
@@ -298,6 +313,10 @@ internal fun HomeV2(
     }.sortedByDescending { it.pinned }
 
     Column(Modifier.fillMaxSize()) {
+        Text(
+            "Home", color = fg, fontSize = 23.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 16.dp, top = 14.dp)
+        )
         SearchBar(query, onQuery, fg, muted, surface)
         LazyVerticalGrid(
             columns = GridCells.Fixed(if (view == 0) 3 else 1),
@@ -311,7 +330,7 @@ internal fun HomeV2(
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Notes", color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("Notes", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     IconMenu("Sort notes", I_SORT, SORTS, sort, surface) {
                         sort = it; prefs.edit().putInt("sort", it).apply()
                     }
@@ -333,36 +352,38 @@ internal fun HomeV2(
 @Composable
 internal fun BottomChrome(tab: Int, onTab: (Int) -> Unit, dark: Boolean, onAdd: () -> Unit) {
     LaunchedEffect(tab) { navHidden = false }
-    val hidden = navHidden && tab == 0
-    val p by animateFloatAsState(if (hidden) 1f else 0f, spring(dampingRatio = 0.82f, stiffness = 300f))
-    val lift by animateDpAsState(if (hidden) 29.dp else 108.dp, spring(dampingRatio = 0.7f, stiffness = 260f))
+    // the value is read only while placing and drawing, so nothing recomposes each frame
+    val p = animateFloatAsState(
+        if (navHidden && tab == 0) 1f else 0f,
+        spring(dampingRatio = 0.85f, stiffness = 320f)
+    )
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        if (p < 0.98f) {
-            Box(
-                Modifier.graphicsLayer {
-                    transformOrigin = TransformOrigin(0.9f, 0.34f)
-                    val s = (1f - 0.88f * p).coerceAtLeast(0f)
-                    scaleX = s
-                    scaleY = s
-                    alpha = (1f - p).coerceIn(0f, 1f)
-                }
-            ) { LiquidNavBar(tab, onTab, dark) }
-        }
+        Box(
+            Modifier.graphicsLayer {
+                val v = p.value.coerceIn(0f, 1f)
+                transformOrigin = TransformOrigin(0.9f, 0.34f)
+                scaleX = 1f - v
+                scaleY = 1f - v
+                alpha = 1f - v
+            }
+        ) { LiquidNavBar(tab, onTab, dark) }
+
         if (tab == 0) {
+            val shape = RoundedCornerShape(19.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = lift.coerceAtLeast(0.dp))
-                    .size(60.dp)
-                    .shadow(12.dp, CircleShape, ambientColor = Blue, spotColor = Blue)
-                    .clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(Color(0xFF45A0FF), Color(0xFF0A63D8))))
-                    .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.6f), Color.Transparent)), CircleShape)
+                    .padding(end = 18.dp, bottom = 29.dp)
+                    .offset { IntOffset(0, -(79.dp.toPx() * (1f - p.value)).roundToInt()) }
+                    .size(58.dp)
+                    .shadow(4.dp, shape)
+                    .clip(shape)
+                    .background(Color(0xFF2F7CF0))
                     .semantics { contentDescription = "New note" }
                     .clickable { onAdd() },
                 contentAlignment = Alignment.Center
-            ) { Line(I_PLUS, Color.White, 28) }
+            ) { Line(I_PLUS, Color.White, 26) }
         }
     }
 }
