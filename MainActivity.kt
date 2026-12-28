@@ -17,6 +17,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,8 +79,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun InklessApp(store: Store) {
     val dark = isSystemInDarkTheme()
-    val notes = remember { mutableStateListOf<Note>().also { it.addAll(store.loadNotes()) } }
-    val folders = remember { mutableStateListOf<Folder>().also { it.addAll(store.loadFolders()) } }
+    val notes = remember { mutableStateListOf<Note>() }
+    val folders = remember { mutableStateListOf<Folder>() }
+    var loaded by remember { mutableStateOf(false) }
+    // load in the background so the app opens at once
+    LaunchedEffect(Unit) {
+        val (n, f) = withContext(Dispatchers.IO) { store.loadNotes() to store.loadFolders() }
+        notes.addAll(n)
+        folders.addAll(f)
+        loaded = true
+    }
     var editing by remember { mutableStateOf<Note?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -93,6 +106,9 @@ fun InklessApp(store: Store) {
 
     MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
         Box(Modifier.fillMaxSize().background(bg)) {
+            if (!loaded) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color(0xFF0A84FF))
+            } else {
             Scaffold(containerColor = bg) { pad ->
                 Column(Modifier.fillMaxSize().padding(pad)) {
                     if (tab == 0) {
@@ -133,6 +149,8 @@ fun InklessApp(store: Store) {
             }
 
             BottomChrome(tab, { tab = it }, dark) { editing = null; editorOpen = true }
+
+            }
 
             if (editorOpen) {
                 NoteEditorV2(
