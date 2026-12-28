@@ -1,6 +1,7 @@
 package inkless.pilot
-// MAIN V3
+// MAIN V4
 
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,19 +17,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.ui.Alignment
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// how many notes the home list holds at a time
+private const val PAGE = 60
 
 internal val PaletteLight = listOf(
     Color(0xFFF2C4C0), Color(0xFFF6E6A8), Color(0xFFCFE6CD),
@@ -76,22 +84,40 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// one read of the home page: the rows on screen, how many there are in all, and the folder numbers
+private class Page(
+    val rows: List<Note>,
+    val count: Int,
+    val all: Int,
+    val counts: Map<Long, Int>
+)
+
 @Composable
 fun InklessApp(store: Store) {
     val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val ui = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+
+    // only the notes in view are held in memory
     val notes = remember { mutableStateListOf<Note>() }
     val folders = remember { mutableStateListOf<Folder>() }
+    var total by remember { mutableStateOf(0) }
+    var allNotes by remember { mutableStateOf(0) }
+    var counts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
     var loaded by remember { mutableStateOf(false) }
-    // load in the background so the app opens at once
-    LaunchedEffect(Unit) {
-        val (n, f) = withContext(Dispatchers.IO) { store.loadNotes() to store.loadFolders() }
-        notes.addAll(n)
-        folders.addAll(f)
-        loaded = true
-    }
+    var loadingMore by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(ui.getInt("sort", 0)) }
+    var chosen by remember { mutableStateOf(0L) }
+    // bump these to ask for fresh data
+    var reload by remember { mutableStateOf(0) }
+    var dataKey by remember { mutableStateOf(0) }
+    // counts reads so a slow load cannot land on top of a newer one
+    var seq by remember { mutableStateOf(0) }
+
     var editing by remember { mutableStateOf<Note?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
     var newFolderOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableStateOf(0) }
 
@@ -101,8 +127,61 @@ fun InklessApp(store: Store) {
     val cardBg = if (dark) Color(0xFF17181B) else Color(0xFFFFFFFF)
     val cardBrd = if (dark) Color(0xFF2B2D31) else Color(0xFFE2E6EA)
 
-    fun persistNotes() = store.saveNotes(notes)
-    fun persistFolders() = store.saveFolders(folders)
+    // the folder list is small, so it is read once
+    LaunchedEffect(Unit) {
+        val f = withContext(Dispatchers.IO) { store.loadFolders() }
+        folders.clear()
+        folders.addAll(f)
+    }
+
+    // the home page: a search, a sort or a folder tap asks the database for the first page again
+    LaunchedEffect(query, sort, chosen, reload) {
+        seq += 1
+        val mine = seq
+        if (query.isNotEmpty()) delay(160)
+        val page = withContext(Dispatchers.IO) {
+            store.awaitWrites()
+            Page(
+                rows = store.page(query, chosen, sort, 0, PAGE),
+                count = store.count(query, chosen),
+                all = store.totalNotes(),
+                counts = store.folderCounts()
+            )
+        }
+        if (mine != seq) return@LaunchedEffect
+        notes.clear()
+        notes.addAll(page.rows)
+        total = page.count
+        allNotes = page.all
+        counts = page.counts
+        loaded = true
+    }
+
+    // folder numbers only, after a note was saved or deleted in place
+    LaunchedEffect(dataKey) {
+        if (dataKey == 0) return@LaunchedEffect
+        val c = withContext(Dispatchers.IO) {
+            store.awaitWrites()
+            store.folderCounts() to store.totalNotes()
+        }
+        counts = c.first
+        allNotes = c.second
+    }
+
+    fun loadMore() {
+        if (loadingMore || notes.size >= total) return
+        val mine = seq
+        val at = notes.size
+        val q = query
+        val s = sort
+        val f = chosen
+        loadingMore = true
+        scope.launch {
+            val more = withContext(Dispatchers.IO) { store.page(q, f, s, at, PAGE) }
+            if (mine == seq && q == query && s == sort && f == chosen) notes.addAll(more)
+            loadingMore = false
+        }
+    }
 
     MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
         Box(Modifier.fillMaxSize().background(bg)) {
@@ -113,13 +192,30 @@ fun InklessApp(store: Store) {
                 Column(Modifier.fillMaxSize().padding(pad)) {
                     if (tab == 0) {
                         HomeV2(
-                            notes, folders, query, { query = it }, dark, fg, muted,
-                            { newFolderOpen = true }
-                        ) { editing = it; editorOpen = true }
+                            notes = notes,
+                            total = total,
+                            folders = folders,
+                            counts = counts,
+                            query = query,
+                            onQuery = { query = it },
+                            sort = sort,
+                            onSort = { sort = it; ui.edit().putInt("sort", it).apply() },
+                            chosen = chosen,
+                            onChosen = { chosen = it },
+                            loadingMore = loadingMore,
+                            dark = dark,
+                            fg = fg,
+                            muted = muted,
+                            onLoadMore = { loadMore() },
+                            onNewFolder = { newFolderOpen = true },
+                            onOpen = { editing = it; editorOpen = true }
+                        )
                     } else if (tab == 1) {
                         FoldersV2(
+                            store = store,
                             folders = folders,
-                            notes = notes,
+                            counts = counts,
+                            refreshKey = dataKey,
                             dark = dark,
                             fg = fg,
                             muted = muted,
@@ -131,18 +227,18 @@ fun InklessApp(store: Store) {
                         GraphPage(fg = fg, muted = muted)
                     } else {
                         MorePage(
-                            noteCount = notes.size,
+                            noteCount = allNotes,
                             folderCount = folders.size,
                             dark = dark,
                             fg = fg,
                             muted = muted,
                             cardBg = cardBg,
                             cardBrd = cardBrd
-                        ) { restoredNotes, restoredFolders ->
-                            notes.clear()
-                            notes.addAll(restoredNotes)
+                        ) { _, restoredFolders ->
                             folders.clear()
                             folders.addAll(restoredFolders)
+                            reload += 1
+                            dataKey += 1
                         }
                     }
                 }
@@ -163,13 +259,16 @@ fun InklessApp(store: Store) {
                     onCancel = { editorOpen = false },
                     onDelete = { note ->
                         notes.removeAll { it.id == note.id }
-                        persistNotes()
+                        total = (total - 1).coerceAtLeast(0)
+                        store.deleteNote(note.id)
+                        dataKey += 1
                         editorOpen = false
                     },
                     onSave = { note ->
                         val i = notes.indexOfFirst { it.id == note.id }
-                        if (i >= 0) notes[i] = note else notes.add(0, note)
-                        persistNotes()
+                        if (i >= 0) notes[i] = note else reload += 1
+                        store.upsert(note)
+                        dataKey += 1
                         editorOpen = false
                     }
                 )
@@ -189,7 +288,7 @@ fun InklessApp(store: Store) {
                                 emoji = emoji
                             )
                         )
-                        persistFolders()
+                        store.saveFolders(folders)
                         newFolderOpen = false
                     }
                 )
