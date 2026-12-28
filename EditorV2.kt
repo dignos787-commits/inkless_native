@@ -198,7 +198,7 @@ internal fun NoteEditorV2(
     fun changed() = title.trim() != (start?.title ?: "") || body.text != (start?.body ?: "") ||
         color != (start?.color ?: 0) || pinned != (start?.pinned ?: false) ||
         folderId != (start?.folderId ?: 0L)
-    fun dropFromDisk() = store.saveNotes(store.loadNotes().filter { it.id != id })
+    fun dropFromDisk() = store.deleteNote(id)
 
     fun close() {
         if (blank()) {
@@ -211,12 +211,7 @@ internal fun NoteEditorV2(
     // auto save while typing
     LaunchedEffect(title, body.text, color, pinned, folderId) {
         delay(700)
-        if (!blank() && changed()) {
-            val all = store.loadNotes()
-            val i = all.indexOfFirst { it.id == id }
-            if (i >= 0) all[i] = note() else all.add(0, note())
-            store.saveNotes(all)
-        }
+        if (!blank() && changed()) store.upsert(note())
     }
 
     val blue = Color(0xFF0A84FF)
