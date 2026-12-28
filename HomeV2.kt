@@ -1,0 +1,368 @@
+package inkless.pilot
+// HOME V2
+
+import android.content.Context
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private var navHidden by mutableStateOf(false)
+private var introDone = false
+private val Blue = Color(0xFF0A84FF)
+private val SORTS = listOf("Last edited", "Date created", "Title A to Z", "Colour")
+private val VIEWS = listOf("Grid view", "Title view", "Preview view")
+
+private const val I_SEARCH = "M10.500 4a6.500 6.500 0 1 1 0 13a6.500 6.500 0 0 1 0-13zM15.500 15.500L20 20"
+private const val I_SORT = "M8 19V5M4.500 8.500L8 5l3.500 3.500M16 5v14M12.500 15.500L16 19l3.500-3.500"
+private const val I_PLUS = "M12 5v14M5 12h14"
+private val I_VIEWS = listOf(
+    "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+    "M9 6h11M9 12h11M9 18h11M4 6h0.010M4 12h0.010M4 18h0.010",
+    "M4 4h16v6H4zM4 14h16v6H4z"
+)
+
+@Composable
+private fun Line(d: String, tint: Color, size: Int = 20, width: Float = 2f) {
+    val path = remember(d) { PathParser().parsePathString(d).toPath() }
+    Canvas(Modifier.size(size.dp)) {
+        scale(this.size.width / 24f, pivot = Offset.Zero) {
+            drawPath(path, tint, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+@Composable
+private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted: Color, surface: Color) {
+    val intro = remember { Animatable(if (introDone) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        intro.animateTo(1f, tween(1600, easing = LinearEasing))
+        introDone = true
+    }
+    val playing by remember { derivedStateOf { intro.value < 1f } }
+    val hint = "Search Inkless"
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .height(52.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(surface)
+            .drawWithContent {
+                drawContent()
+                val p = intro.value
+                if (p > 0.4f && p < 1f) {
+                    val w = 80.dp.toPx()
+                    val x = -w + (size.width + w) * (p - 0.4f) / 0.6f
+                    drawRect(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, Blue.copy(alpha = 0.22f), Color.Transparent),
+                            startX = x, endX = x + w
+                        )
+                    )
+                }
+            }
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Line(I_SEARCH, muted, 19, 2.2f)
+        Spacer(Modifier.width(12.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQuery,
+            singleLine = true,
+            textStyle = TextStyle(color = fg, fontSize = 16.sp),
+            cursorBrush = SolidColor(Blue),
+            modifier = Modifier.weight(1f),
+            decorationBox = { field ->
+                if (query.isEmpty()) {
+                    if (playing) {
+                        Row {
+                            hint.forEachIndexed { i, ch ->
+                                Text(
+                                    ch.toString(), color = muted, fontSize = 16.sp,
+                                    modifier = Modifier.graphicsLayer {
+                                        val t = ((intro.value - i * 0.035f) / 0.22f).coerceIn(0f, 1f)
+                                        val e = FastOutSlowInEasing.transform(t)
+                                        alpha = e
+                                        translationY = (1f - e) * 12.dp.toPx()
+                                    }
+                                )
+                            }
+                        }
+                    } else Text(hint, color = muted, fontSize = 16.sp)
+                }
+                field()
+            }
+        )
+    }
+}
+
+@Composable
+private fun Folders(
+    folders: List<Folder>,
+    notes: List<Note>,
+    chosen: Long,
+    dark: Boolean,
+    fg: Color,
+    muted: Color,
+    onPick: (Long) -> Unit,
+    onNewFolder: () -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Folders", color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).semantics { contentDescription = "New folder" }
+                    .clickable { onNewFolder() },
+                contentAlignment = Alignment.Center
+            ) { PlusIcon(fg, 15.dp) }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val more = folders.size > 8
+            val rowH = (maxWidth - 30.dp) / 4 + 44.dp
+            val rows = (folders.size + 3) / 4
+            val full = rowH * rows + 10.dp * (rows - 1).coerceAtLeast(0)
+            val height by animateDpAsState(
+                if (open) full else rowH * 2.45f + 10.dp,
+                spring(dampingRatio = 0.85f, stiffness = 260f)
+            )
+            val box = if (!more) Modifier.fillMaxWidth() else Modifier
+                .fillMaxWidth()
+                .height(height)
+                .clip(RectangleShape)
+                .graphicsLayer { alpha = 0.99f }
+                .drawWithContent {
+                    drawContent()
+                    if (!open) drawRect(
+                        Brush.verticalGradient(
+                            listOf(Color.Black, Color.Transparent),
+                            startY = size.height - 64.dp.toPx(), endY = size.height
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+            Box(box) {
+                Column(
+                    Modifier.wrapContentHeight(Alignment.Top, unbounded = true),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    for (row in folders.chunked(4)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (f in row) {
+                                Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
+                                    FolderTile(f, notes.count { it.folderId == f.id }, dark, fg, muted) {
+                                        onPick(if (chosen == f.id) 0L else f.id)
+                                    }
+                                }
+                            }
+                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        }
+        if (folders.size > 8) {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = !open }.padding(8.dp),
+                contentAlignment = Alignment.Center
+            ) { Text(if (open) "Show less" else "Show more", color = Blue, fontSize = 13.sp) }
+        }
+    }
+}
+
+@Composable
+private fun IconMenu(label: String, icon: String, items: List<String>, selected: Int, surface: Color, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(surface)
+                .semantics { contentDescription = label }
+                .clickable { open = true },
+            contentAlignment = Alignment.Center
+        ) { Line(icon, Blue, 19) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            items.forEachIndexed { i, name ->
+                DropdownMenuItem(
+                    text = { Text(name) },
+                    trailingIcon = { if (i == selected) Text("✓", color = Blue) },
+                    onClick = { onPick(i); open = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteTile(n: Note, view: Int, dark: Boolean, fg: Color, onOpen: () -> Unit) {
+    val bg = if (n.color in 1..6) {
+        if (dark) PaletteDark[n.color - 1] else PaletteLight[n.color - 1]
+    } else if (dark) Color(0xFF1C1D22) else Color.White
+    val date = remember(n.updated) { SimpleDateFormat("MMM d, h:mm a", Locale.ENGLISH).format(Date(n.updated)) }
+    val box = if (view == 0) Modifier.aspectRatio(1f) else Modifier
+    Column(
+        Modifier.fillMaxWidth().then(box).clip(RoundedCornerShape(22.dp)).background(bg)
+            .clickable { onOpen() }
+            .padding(if (view == 0) 12.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            n.title.ifBlank { "Untitled" }, color = fg, fontWeight = FontWeight.SemiBold,
+            fontSize = if (view == 0) 13.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        if (view != 1 && n.body.isNotBlank()) {
+            Text(
+                n.body, color = fg.copy(alpha = 0.8f), fontSize = if (view == 0) 11.sp else 13.sp,
+                lineHeight = if (view == 0) 15.sp else 19.sp,
+                maxLines = if (view == 0) 4 else 3, overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (view != 0) Text(date, color = fg.copy(alpha = 0.6f), fontSize = 11.sp)
+    }
+}
+
+@Composable
+internal fun HomeV2(
+    notes: List<Note>,
+    folders: List<Folder>,
+    query: String,
+    onQuery: (String) -> Unit,
+    dark: Boolean,
+    fg: Color,
+    muted: Color,
+    onNewFolder: () -> Unit,
+    onOpen: (Note) -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
+    var view by remember { mutableStateOf(prefs.getInt("view", 0)) }
+    var sort by remember { mutableStateOf(prefs.getInt("sort", 0)) }
+    var chosen by remember { mutableStateOf(0L) }
+    val surface = if (dark) Color(0xFF1C1D22) else Color.White
+
+    val scroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (consumed.y < -6f) navHidden = true
+                if (consumed.y > 6f) navHidden = false
+                return Offset.Zero
+            }
+        }
+    }
+
+    val filtered = notes.filter {
+        (chosen == 0L || it.folderId == chosen) &&
+            (query.isBlank() || it.title.contains(query, true) || it.body.contains(query, true))
+    }
+    val sorted = when (sort) {
+        1 -> filtered.sortedByDescending { it.id }
+        2 -> filtered.sortedBy { it.title.lowercase() }
+        3 -> filtered.sortedBy { it.color }
+        else -> filtered.sortedByDescending { it.updated }
+    }.sortedByDescending { it.pinned }
+
+    Column(Modifier.fillMaxSize()) {
+        SearchBar(query, onQuery, fg, muted, surface)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(if (view == 0) 3 else 1),
+            modifier = Modifier.fillMaxSize().nestedScroll(scroll),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Folders(folders, notes, chosen, dark, fg, muted, { chosen = it }, onNewFolder)
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Notes", color = fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconMenu("Sort notes", I_SORT, SORTS, sort, surface) {
+                        sort = it; prefs.edit().putInt("sort", it).apply()
+                    }
+                    IconMenu("Change view", I_VIEWS[view], VIEWS, view, surface) {
+                        view = it; prefs.edit().putInt("view", it).apply()
+                    }
+                }
+            }
+            if (sorted.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("No notes here. Tap + to write one.", color = muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 24.dp))
+                }
+            }
+            items(sorted, key = { it.id }) { n -> NoteTile(n, view, dark, fg) { onOpen(n) } }
+        }
+    }
+}
+
+@Composable
+internal fun BottomChrome(tab: Int, onTab: (Int) -> Unit, dark: Boolean, onAdd: () -> Unit) {
+    LaunchedEffect(tab) { navHidden = false }
+    val hidden = navHidden && tab == 0
+    val p by animateFloatAsState(if (hidden) 1f else 0f, spring(dampingRatio = 0.82f, stiffness = 300f))
+    val lift by animateDpAsState(if (hidden) 29.dp else 108.dp, spring(dampingRatio = 0.7f, stiffness = 260f))
+
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        if (p < 0.98f) {
+            Box(
+                Modifier.graphicsLayer {
+                    transformOrigin = TransformOrigin(0.9f, 0.34f)
+                    val s = (1f - 0.88f * p).coerceAtLeast(0f)
+                    scaleX = s
+                    scaleY = s
+                    alpha = (1f - p).coerceIn(0f, 1f)
+                }
+            ) { LiquidNavBar(tab, onTab, dark) }
+        }
+        if (tab == 0) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = lift.coerceAtLeast(0.dp))
+                    .size(60.dp)
+                    .shadow(12.dp, CircleShape, ambientColor = Blue, spotColor = Blue)
+                    .clip(CircleShape)
+                    .background(Brush.verticalGradient(listOf(Color(0xFF45A0FF), Color(0xFF0A63D8))))
+                    .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.6f), Color.Transparent)), CircleShape)
+                    .semantics { contentDescription = "New note" }
+                    .clickable { onAdd() },
+                contentAlignment = Alignment.Center
+            ) { Line(I_PLUS, Color.White, 28) }
+        }
+    }
+}
