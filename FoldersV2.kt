@@ -42,7 +42,7 @@ private val opened = mutableStateMapOf<Long, Boolean>()
 
 private class Tree(
     val folders: List<Folder>,
-    val notes: List<Note>,
+    val byFolder: Map<Long, List<Note>>,
     val parents: Map<Long, Long>,
     val dark: Boolean,
     val fg: Color,
@@ -54,7 +54,7 @@ private class Tree(
     val line = if (dark) Color(0xFF5A5F6B) else Color(0xFFB9BCC4)
     fun parentOf(id: Long): Long = parents[id]?.takeIf { p -> folders.any { it.id == p } } ?: 0L
     fun kids(id: Long) = folders.filter { parentOf(it.id) == id }
-    fun files(id: Long) = notes.filter { it.folderId == id }
+    fun files(id: Long) = byFolder[id] ?: emptyList()
     fun count(id: Long): Int = files(id).size + kids(id).sumOf { count(it.id) }
 }
 
@@ -150,17 +150,25 @@ private fun Branch(t: Tree, last: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Children(t: Tree, id: Long) {
+private fun Children(t: Tree, id: Long, showFiles: Boolean = true) {
     val kids = t.kids(id)
-    val files = t.files(id)
+    val all = if (showFiles) t.files(id) else emptyList()
+    val files = all.take(3)
     Column {
         kids.forEachIndexed { i, f ->
             key(f.id) {
-                Branch(t, i == kids.lastIndex && files.isEmpty()) { Node(t, f) }
+                Branch(t, i == kids.lastIndex && all.isEmpty()) { Node(t, f) }
             }
         }
         files.forEachIndexed { i, n ->
-            key(n.id) { Branch(t, i == files.lastIndex) { NoteRow(t, n) } }
+            key(n.id) { Branch(t, i == files.lastIndex && all.size <= 3) { NoteRow(t, n) } }
+        }
+        if (all.size > 3) {
+            Branch(t, true) {
+                Box(Modifier.fillMaxWidth().height(48.dp).clickable { current = id }, contentAlignment = Alignment.CenterStart) {
+                    Text("+${all.size - 3} more", color = t.accent, fontSize = 14.sp)
+                }
+            }
         }
     }
 }
@@ -208,7 +216,8 @@ internal fun FoldersV2(
         }
     }
     var adding by remember { mutableStateOf(false) }
-    val t = Tree(folders, notes, parents, dark, fg, muted, onOpenNote)
+    val byFolder by remember(notes) { derivedStateOf { notes.groupBy { it.folderId } } }
+    val t = Tree(folders, byFolder, parents, dark, fg, muted, onOpenNote)
     val here = folders.firstOrNull { it.id == current }
 
     BackHandler(enabled = here != null) { current = t.parentOf(current) }
@@ -229,7 +238,7 @@ internal fun FoldersV2(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Folders", color = fg, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                        val inside = notes.count { n -> folders.any { it.id == n.folderId } }
+                        val inside = folders.sumOf { t.files(it.id).size }
                         Text("${folders.size} folders · $inside notes", color = muted, fontSize = 13.sp)
                     }
                     AddButton(t) { adding = true }
@@ -282,15 +291,23 @@ internal fun FoldersV2(
                     AddButton(t) { adding = true }
                 }
             }
-            item {
-                if (t.kids(here.id).isEmpty() && t.files(here.id).isEmpty()) {
-                    Text("This folder is empty.", color = muted, fontSize = 14.sp)
-                } else {
+            if (t.kids(here.id).isNotEmpty()) {
+                item {
                     Box(
                         Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(22.dp))
                             .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
-                    ) { Children(t, here.id) }
+                    ) { Children(t, here.id, showFiles = false) }
                 }
+            }
+            if (t.kids(here.id).isEmpty() && t.files(here.id).isEmpty()) {
+                item { Text("This folder is empty.", color = muted, fontSize = 14.sp) }
+            }
+            // only the notes on screen are drawn
+            items(t.files(here.id), key = { "n${it.id}" }) { n ->
+                Box(
+                    Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp)
+                ) { NoteRow(t, n) }
             }
         }
     }
