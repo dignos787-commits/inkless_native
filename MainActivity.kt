@@ -1,5 +1,5 @@
 package inkless.pilot
-// MAIN V2
+// MAIN V3
 
 import android.content.res.Configuration
 import android.os.Bundle
@@ -101,14 +101,15 @@ fun InklessApp(store: Store) {
                             { newFolderOpen = true }
                         ) { editing = it; editorOpen = true }
                     } else if (tab == 1) {
-                        FoldersPage(
+                        FoldersV2(
                             folders = folders,
                             notes = notes,
                             dark = dark,
                             fg = fg,
                             muted = muted,
                             onOpenFolder = { f -> query = f.name; tab = 0 },
-                            onNewFolder = { newFolderOpen = true }
+                            onNewFolder = { newFolderOpen = true },
+                            onOpenNote = { editing = it; editorOpen = true }
                         )
                     } else if (tab == 2) {
                         GraphPage(fg = fg, muted = muted)
