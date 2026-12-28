@@ -1,5 +1,5 @@
 package inkless.pilot
-// HOME V3
+// HOME V4: one page at a time
 
 import android.content.Context
 import androidx.compose.animation.core.*
@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -276,20 +277,26 @@ private fun NoteTile(n: Note, view: Int, dark: Boolean, fg: Color, onOpen: () ->
 @Composable
 internal fun HomeV2(
     notes: List<Note>,
+    total: Int,
     folders: List<Folder>,
+    counts: Map<Long, Int>,
     query: String,
     onQuery: (String) -> Unit,
+    sort: Int,
+    onSort: (Int) -> Unit,
+    chosen: Long,
+    onChosen: (Long) -> Unit,
+    loadingMore: Boolean,
     dark: Boolean,
     fg: Color,
     muted: Color,
+    onLoadMore: () -> Unit,
     onNewFolder: () -> Unit,
     onOpen: (Note) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
     var view by remember { mutableStateOf(prefs.getInt("view", 0)) }
-    var sort by remember { mutableStateOf(prefs.getInt("sort", 0)) }
-    var chosen by remember { mutableStateOf(0L) }
     val surface = if (dark) Color(0xFF1C1D22) else Color.White
 
     val scroll = remember {
@@ -302,22 +309,20 @@ internal fun HomeV2(
         }
     }
 
-    val sorted by remember(notes, query, sort, chosen) {
+    // the next page is asked for only when the end of the loaded notes comes into view
+    val grid = rememberLazyGridState()
+    val atEnd by remember {
         derivedStateOf {
-            val filtered = notes.filter {
-                (chosen == 0L || it.folderId == chosen) &&
-                    (query.isBlank() || it.title.contains(query, true) || it.body.contains(query, true))
-            }
-            val byKind = when (sort) {
-                1 -> filtered.sortedByDescending { it.id }
-                2 -> filtered.sortedBy { it.title.lowercase() }
-                3 -> filtered.sortedBy { it.color }
-                else -> filtered.sortedByDescending { it.updated }
-            }
-            byKind.sortedByDescending { it.pinned }
+            val info = grid.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= info.totalItemsCount - 4
         }
     }
-    val counts by remember(notes) { derivedStateOf { notes.groupingBy { it.folderId }.eachCount() } }
+    LaunchedEffect(atEnd, notes.size, total) {
+        if (atEnd) onLoadMore()
+    }
+    // a new search, sort or folder starts at the top of the list
+    LaunchedEffect(query, chosen, sort) { grid.scrollToItem(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
@@ -326,6 +331,7 @@ internal fun HomeV2(
         )
         SearchBar(query, onQuery, fg, muted, surface)
         LazyVerticalGrid(
+            state = grid,
             columns = GridCells.Fixed(if (view == 0) 3 else 1),
             modifier = Modifier.fillMaxSize().nestedScroll(scroll),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
@@ -333,25 +339,30 @@ internal fun HomeV2(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Folders(folders, counts, chosen, dark, fg, muted, { chosen = it }, onNewFolder)
+                Folders(folders, counts, chosen, dark, fg, muted, { onChosen(it) }, onNewFolder)
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Notes", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    IconMenu("Sort notes", I_SORT, SORTS, sort, surface) {
-                        sort = it; prefs.edit().putInt("sort", it).apply()
-                    }
+                    IconMenu("Sort notes", I_SORT, SORTS, sort, surface) { onSort(it) }
                     IconMenu("Change view", I_VIEWS[view], VIEWS, view, surface) {
                         view = it; prefs.edit().putInt("view", it).apply()
                     }
                 }
             }
-            if (sorted.isEmpty()) {
+            if (notes.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text("No notes here. Tap + to write one.", color = muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 24.dp))
                 }
             }
-            items(sorted, key = { it.id }) { n -> NoteTile(n, view, dark, fg) { onOpen(n) } }
+            items(notes, key = { it.id }) { n -> NoteTile(n, view, dark, fg) { onOpen(n) } }
+            if (loadingMore) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), color = Blue, strokeWidth = 2.dp)
+                    }
+                }
+            }
         }
     }
 }
