@@ -1,8 +1,9 @@
 package inkless.pilot
-// STORE V2: notes in a database
+// STORE V3: notes live in the database and are read one page at a time
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
@@ -26,14 +27,33 @@ data class Folder(
     val emoji: String
 )
 
-private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", null, 1) {
+// how the home list is ordered
+internal const val SORT_UPDATED = 0
+internal const val SORT_CREATED = 1
+internal const val SORT_TITLE = 2
+internal const val SORT_COLOR = 3
+
+private const val COLS = "id,title,body,color,updated,pinned,folderId"
+
+private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, body TEXT, color INTEGER, " +
                 "updated INTEGER, pinned INTEGER, folderId INTEGER)"
         )
+        indexes(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        indexes(db)
+    }
+
+    // without these every page would scan the whole table
+    private fun indexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_updated ON notes(updated)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_pinned ON notes(pinned, updated)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_folder ON notes(folderId, updated)")
+    }
 }
 
 class Store(context: Context) {
@@ -42,26 +62,111 @@ class Store(context: Context) {
     private val old = app.getSharedPreferences("inkless_notes", Context.MODE_PRIVATE)
     private val folderPrefs = app.getSharedPreferences("inkless_folders", Context.MODE_PRIVATE)
 
-    fun loadNotes(): MutableList<Note> = synchronized(lock) {
-        ready().values.sortedByDescending { it.updated }.toMutableList()
+    // ------------------------------------------------------------------ reads
+
+    // one page of the home list: the filter, the order and the limit all run inside SQL
+    fun page(query: String, folderId: Long, sort: Int, offset: Int, limit: Int): List<Note> =
+        synchronized(lock) {
+            ensureReady()
+            val f = filter(query, folderId)
+            val out = ArrayList<Note>(limit)
+            db().readableDatabase.rawQuery(
+                "SELECT $COLS FROM notes ${f.where} ORDER BY ${orderBy(sort)} LIMIT $limit OFFSET $offset",
+                f.args
+            ).use { c ->
+                while (c.moveToNext()) out.add(row(c))
+            }
+            out
+        }
+
+    fun count(query: String, folderId: Long): Int = synchronized(lock) {
+        ensureReady()
+        val f = filter(query, folderId)
+        db().readableDatabase.rawQuery("SELECT COUNT(*) FROM notes ${f.where}", f.args).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
     }
 
-    // writes only the notes that changed, in the background
-    fun saveNotes(notes: List<Note>) {
-        synchronized(lock) {
-            val before = ready()
-            val after = HashMap<Long, Note>(notes.size * 2)
-            for (n in notes) after[n.id] = n
-            val changed = after.values.filter { before[it.id] != it }
-            val removed = before.keys.filter { it !in after }
-            cache = after
-            if (changed.isEmpty() && removed.isEmpty()) return
-            writer.execute {
+    fun totalNotes(): Int = synchronized(lock) {
+        ensureReady()
+        db().readableDatabase.rawQuery("SELECT COUNT(*) FROM notes", emptyArray()).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun folderCounts(): Map<Long, Int> = synchronized(lock) {
+        ensureReady()
+        val out = HashMap<Long, Int>()
+        db().readableDatabase.rawQuery(
+            "SELECT folderId, COUNT(*) FROM notes GROUP BY folderId", emptyArray()
+        ).use { c ->
+            while (c.moveToNext()) out[c.getLong(0)] = c.getInt(1)
+        }
+        out
+    }
+
+    // the first few notes of each folder, for the folders tree
+    fun previews(limit: Int): Map<Long, List<Note>> = synchronized(lock) {
+        ensureReady()
+        val out = HashMap<Long, List<Note>>()
+        val ids = ArrayList<Long>()
+        db().readableDatabase.rawQuery(
+            "SELECT folderId FROM notes WHERE folderId<>0 GROUP BY folderId", emptyArray()
+        ).use { c ->
+            while (c.moveToNext()) ids.add(c.getLong(0))
+        }
+        val db = db().readableDatabase
+        for (id in ids) {
+            val list = ArrayList<Note>(limit)
+            db.rawQuery(
+                "SELECT $COLS FROM notes WHERE folderId=? ORDER BY pinned DESC, updated DESC LIMIT $limit",
+                arrayOf(id.toString())
+            ).use { c ->
+                while (c.moveToNext()) list.add(row(c))
+            }
+            out[id] = list
+        }
+        out
+    }
+
+    fun getNote(id: Long): Note? = synchronized(lock) {
+        ensureReady()
+        db().readableDatabase.rawQuery("SELECT $COLS FROM notes WHERE id=?", arrayOf(id.toString())).use { c ->
+            if (c.moveToFirst()) row(c) else null
+        }
+    }
+
+    // every note, for the backup file only
+    fun allNotes(): List<Note> = synchronized(lock) {
+        ensureReady()
+        val out = ArrayList<Note>()
+        db().readableDatabase.rawQuery("SELECT $COLS FROM notes ORDER BY updated DESC", emptyArray()).use { c ->
+            while (c.moveToNext()) out.add(row(c))
+        }
+        out
+    }
+
+    // id -> updated, so a restore can tell what is new without reading a single body
+    fun versions(): Map<Long, Long> = synchronized(lock) {
+        ensureReady()
+        val out = HashMap<Long, Long>()
+        db().readableDatabase.rawQuery("SELECT id, updated FROM notes", emptyArray()).use { c ->
+            while (c.moveToNext()) out[c.getLong(0)] = c.getLong(1)
+        }
+        out
+    }
+
+    // ----------------------------------------------------------------- writes
+
+    // saves only the note that changed
+    fun upsert(note: Note) {
+        writer.execute {
+            synchronized(lock) {
+                ensureReady()
                 val db = db().writableDatabase
                 db.beginTransaction()
                 try {
-                    for (id in removed) db.delete("notes", "id=?", arrayOf(id.toString()))
-                    for (n in changed) insert(db, n)
+                    insert(db, note)
                     db.setTransactionSuccessful()
                 } finally {
                     db.endTransaction()
@@ -70,7 +175,81 @@ class Store(context: Context) {
         }
     }
 
-    private fun db() = helper ?: Db(app).also { helper = it }
+    fun deleteNote(id: Long) {
+        writer.execute {
+            synchronized(lock) {
+                ensureReady()
+                db().writableDatabase.delete("notes", "id=?", arrayOf(id.toString()))
+            }
+        }
+    }
+
+    // blocks the calling background thread until every queued write has landed,
+    // so a reload right after a save always sees it
+    fun awaitWrites() {
+        val done = java.util.concurrent.CountDownLatch(1)
+        writer.execute { done.countDown() }
+        done.await()
+    }
+
+    // used by restore: the whole file in one transaction
+    fun bulkUpsert(notes: List<Note>) {
+        if (notes.isEmpty()) return
+        writer.execute {
+            synchronized(lock) {
+                ensureReady()
+                val db = db().writableDatabase
+                db.beginTransaction()
+                try {
+                    for (n in notes) insert(db, n)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- internals
+
+    private class Filter(val where: String, val args: Array<String>)
+
+    private fun filter(query: String, folderId: Long): Filter {
+        val parts = ArrayList<String>(2)
+        val args = ArrayList<String>(3)
+        if (folderId != 0L) {
+            parts.add("folderId=?")
+            args.add(folderId.toString())
+        }
+        val q = query.trim()
+        if (q.isNotEmpty()) {
+            val like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            parts.add("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')")
+            args.add(like)
+            args.add(like)
+        }
+        val where = if (parts.isEmpty()) "" else "WHERE " + parts.joinToString(" AND ")
+        return Filter(where, args.toTypedArray())
+    }
+
+    private fun orderBy(sort: Int): String = when (sort) {
+        SORT_CREATED -> "pinned DESC, id DESC"
+        SORT_TITLE -> "pinned DESC, title COLLATE NOCASE ASC, id DESC"
+        SORT_COLOR -> "pinned DESC, color ASC, updated DESC, id DESC"
+        else -> "pinned DESC, updated DESC, id DESC"
+    }
+
+    private fun row(c: Cursor) = Note(
+        c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3),
+        c.getLong(4), c.getInt(5) == 1, c.getLong(6)
+    )
+
+    private fun db(): Db = helper ?: Db(app).also { helper = it }
+
+    private fun ensureReady() {
+        if (folderPrefs.getBoolean("moved", false)) return
+        moveOldNotes(db().writableDatabase)
+    }
 
     private fun insert(db: SQLiteDatabase, n: Note) {
         val v = ContentValues()
@@ -84,25 +263,7 @@ class Store(context: Context) {
         db.insertWithOnConflict("notes", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    private fun ready(): HashMap<Long, Note> {
-        cache?.let { return it }
-        val db = db().writableDatabase
-        if (!folderPrefs.getBoolean("moved", false)) moveOldNotes(db)
-        val out = HashMap<Long, Note>()
-        db.rawQuery("SELECT id,title,body,color,updated,pinned,folderId FROM notes", null).use { c ->
-            while (c.moveToNext()) {
-                val n = Note(
-                    c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3),
-                    c.getLong(4), c.getInt(5) == 1, c.getLong(6)
-                )
-                out[n.id] = n
-            }
-        }
-        cache = out
-        return out
-    }
-
-    // first run only: copy old notes into the database (the old copy is kept)
+    // first run only: copy the old SharedPreferences notes into the database (the old copy is kept)
     private fun moveOldNotes(db: SQLiteDatabase) {
         val raw = old.getString("notes_v1", null)
         if (raw != null) {
@@ -131,7 +292,7 @@ class Store(context: Context) {
     }
 
     fun loadFolders(): MutableList<Folder> {
-        synchronized(lock) { ready() }
+        synchronized(lock) { ensureReady() }
         val out = mutableListOf<Folder>()
         val raw = folderPrefs.getString("folders_v1", null) ?: return out
         try {
@@ -158,6 +319,5 @@ class Store(context: Context) {
         private val lock = Any()
         private val writer = Executors.newSingleThreadExecutor()
         private var helper: Db? = null
-        private var cache: HashMap<Long, Note>? = null
     }
 }
