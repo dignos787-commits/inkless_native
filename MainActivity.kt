@@ -114,14 +114,20 @@ fun InklessApp(store: Store) {
                     } else if (tab == 2) {
                         GraphPage(fg = fg, muted = muted)
                     } else {
-                        ProfilePage(
+                        MorePage(
                             noteCount = notes.size,
                             folderCount = folders.size,
+                            dark = dark,
                             fg = fg,
                             muted = muted,
                             cardBg = cardBg,
                             cardBrd = cardBrd
-                        )
+                        ) { restoredNotes, restoredFolders ->
+                            notes.clear()
+                            notes.addAll(restoredNotes)
+                            folders.clear()
+                            folders.addAll(restoredFolders)
+                        }
                     }
                 }
             }
