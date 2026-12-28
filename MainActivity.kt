@@ -276,7 +276,7 @@ fun InklessApp(store: Store) {
             }
 
             if (editorOpen) {
-                NoteEditor(
+                NoteEditorV2(
                     start = editing,
                     folders = folders,
                     dark = dark,
