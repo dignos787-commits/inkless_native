@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 
 private var navHidden by mutableStateOf(false)
 private var introDone = false
+private val DATE = SimpleDateFormat("MMM d, h:mm a", Locale.ENGLISH)
 private val Blue = Color(0xFF0A84FF)
 private val SORTS = listOf("Last edited", "Date created", "Title A to Z", "Colour")
 private val VIEWS = listOf("Grid view", "Title view", "Preview view")
@@ -151,7 +152,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
 @Composable
 private fun Folders(
     folders: List<Folder>,
-    notes: List<Note>,
+    counts: Map<Long, Int>,
     chosen: Long,
     dark: Boolean,
     fg: Color,
@@ -202,7 +203,7 @@ private fun Folders(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             for (f in row) {
                                 Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
-                                    FolderTile(f, notes.count { it.folderId == f.id }, dark, fg, muted) {
+                                    FolderTile(f, counts[f.id] ?: 0, dark, fg, muted) {
                                         onPick(if (chosen == f.id) 0L else f.id)
                                     }
                                 }
@@ -249,7 +250,7 @@ private fun NoteTile(n: Note, view: Int, dark: Boolean, fg: Color, onOpen: () ->
     val bg = if (n.color in 1..6) {
         if (dark) PaletteDark[n.color - 1] else PaletteLight[n.color - 1]
     } else if (dark) Color(0xFF1C1D22) else Color.White
-    val date = remember(n.updated) { SimpleDateFormat("MMM d, h:mm a", Locale.ENGLISH).format(Date(n.updated)) }
+    val date = remember(n.updated) { DATE.format(Date(n.updated)) }
     val box = if (view == 0) Modifier.aspectRatio(1f) else Modifier
     Column(
         Modifier.fillMaxWidth().then(box).clip(RoundedCornerShape(22.dp)).background(bg)
@@ -301,16 +302,22 @@ internal fun HomeV2(
         }
     }
 
-    val filtered = notes.filter {
-        (chosen == 0L || it.folderId == chosen) &&
-            (query.isBlank() || it.title.contains(query, true) || it.body.contains(query, true))
+    val sorted by remember(notes, query, sort, chosen) {
+        derivedStateOf {
+            val filtered = notes.filter {
+                (chosen == 0L || it.folderId == chosen) &&
+                    (query.isBlank() || it.title.contains(query, true) || it.body.contains(query, true))
+            }
+            val byKind = when (sort) {
+                1 -> filtered.sortedByDescending { it.id }
+                2 -> filtered.sortedBy { it.title.lowercase() }
+                3 -> filtered.sortedBy { it.color }
+                else -> filtered.sortedByDescending { it.updated }
+            }
+            byKind.sortedByDescending { it.pinned }
+        }
     }
-    val sorted = when (sort) {
-        1 -> filtered.sortedByDescending { it.id }
-        2 -> filtered.sortedBy { it.title.lowercase() }
-        3 -> filtered.sortedBy { it.color }
-        else -> filtered.sortedByDescending { it.updated }
-    }.sortedByDescending { it.pinned }
+    val counts by remember(notes) { derivedStateOf { notes.groupingBy { it.folderId }.eachCount() } }
 
     Column(Modifier.fillMaxSize()) {
         Text(
@@ -326,7 +333,7 @@ internal fun HomeV2(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Folders(folders, notes, chosen, dark, fg, muted, { chosen = it }, onNewFolder)
+                Folders(folders, counts, chosen, dark, fg, muted, { chosen = it }, onNewFolder)
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
