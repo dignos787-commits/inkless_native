@@ -1,5 +1,5 @@
 package inkless.pilot
-// MAIN V4
+// MAIN V5: reopening the app goes straight to the notes, with no spinner flash
 
 import android.content.Context
 import android.content.res.Configuration
@@ -41,6 +41,10 @@ import java.util.Locale
 
 // how many notes the home list holds at a time
 private const val PAGE = 60
+
+// how long a load may take before a spinner is worth showing; a page that arrives
+// faster than this never shows one at all
+private const val SPINNER_AFTER = 150L
 
 internal val PaletteLight = listOf(
     Color(0xFFF2C4C0), Color(0xFFF6E6A8), Color(0xFFCFE6CD),
@@ -129,6 +133,24 @@ private class Page(
     val counts: Map<Long, Int>
 )
 
+// the home page exactly as it was drawn
+private class Snapshot(
+    val cards: List<Card>,
+    val count: Int,
+    val all: Int,
+    val counts: Map<Long, Int>
+)
+
+// What the home page looked like the last time it was drawn, held for the life of the
+// process. Closing and reopening the app keeps the process, so the first frame can draw
+// these notes straight away and nothing is blank while the database is read again.
+// It is replaced whenever the page is reloaded or a note is added, edited or deleted,
+// and it is simply empty after a cold start, where the notes really do have to be read.
+private object Warm {
+    @Volatile var page: Snapshot? = null
+    @Volatile var folders: List<Folder>? = null
+}
+
 @Composable
 fun InklessApp(store: Store) {
     val dark = isSystemInDarkTheme()
@@ -136,13 +158,22 @@ fun InklessApp(store: Store) {
     val ui = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
 
+    // what the last visit left behind, read once at the start of this one
+    val warm = remember { Warm.page }
+    val warmFolders = remember { Warm.folders }
+
     // only the notes in view are held in memory
-    val notes = remember { mutableStateListOf<Card>() }
-    val folders = remember { mutableStateListOf<Folder>() }
-    var total by remember { mutableStateOf(0) }
-    var allNotes by remember { mutableStateOf(0) }
-    var counts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
-    var loaded by remember { mutableStateOf(false) }
+    val notes = remember {
+        mutableStateListOf<Card>().apply { warm?.let { addAll(it.cards) } }
+    }
+    val folders = remember {
+        mutableStateListOf<Folder>().apply { warmFolders?.let { addAll(it) } }
+    }
+    var total by remember { mutableStateOf(warm?.count ?: 0) }
+    var allNotes by remember { mutableStateOf(warm?.all ?: 0) }
+    var counts by remember { mutableStateOf(warm?.counts ?: emptyMap<Long, Int>()) }
+    // a warm start already has the notes, so there is nothing to wait for
+    var loaded by remember { mutableStateOf(warm != null) }
     var loadingMore by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(ui.getInt("sort", 0)) }
@@ -168,11 +199,27 @@ fun InklessApp(store: Store) {
     val cardBg = if (dark) Color(0xFF17181B) else Color(0xFFFFFFFF)
     val cardBrd = if (dark) Color(0xFF2B2D31) else Color(0xFFE2E6EA)
 
+    // the spinner is not shown straight away: a first page that arrives quickly is
+    // drawn without one, so reopening the app goes from the last frame to the notes
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(loaded) {
+        if (loaded) {
+            slow = false
+        } else {
+            delay(SPINNER_AFTER)
+            if (!loaded) slow = true
+        }
+    }
+
     // the folder list is small, so it is read once
     LaunchedEffect(Unit) {
         val f = withContext(Dispatchers.IO) { store.loadFolders() }
-        folders.clear()
-        folders.addAll(f)
+        // a warm start drew the same folders already: leave them where they are
+        if (f != folders) {
+            folders.clear()
+            folders.addAll(f)
+        }
+        Warm.folders = f
     }
 
     // the home page: a search, a sort or a folder tap asks the database for the first page again
@@ -190,12 +237,26 @@ fun InklessApp(store: Store) {
             )
         }
         if (mine != seq) return@LaunchedEffect
-        notes.clear()
-        notes.addAll(page.cards)
+        // the same notes the frame is already showing: leave the list alone, so a
+        // reload after a warm start rebuilds nothing under the user's eyes
+        val same = total == page.count && notes.size == page.cards.size &&
+            notes.indices.all {
+                notes[it].note.id == page.cards[it].note.id &&
+                    notes[it].note.updated == page.cards[it].note.updated
+            }
+        if (!same) {
+            notes.clear()
+            notes.addAll(page.cards)
+        }
         total = page.count
         allNotes = page.all
         counts = page.counts
         loaded = true
+        // a filtered or searched list cannot stand in for the home page next time, so
+        // only the unfiltered page is kept
+        if (query.isEmpty() && chosen == 0L) {
+            Warm.page = Snapshot(page.cards, page.count, page.all, page.counts)
+        }
     }
 
     // a new search, sort or folder starts at the top of the list (only when one of
@@ -211,6 +272,12 @@ fun InklessApp(store: Store) {
         }
         counts = c.first
         allNotes = c.second
+        // keep what the next open draws in step with the list on screen
+        Warm.page = if (query.isEmpty() && chosen == 0L) {
+            Snapshot(notes.toList(), total, allNotes, counts)
+        } else {
+            null
+        }
     }
 
     fun loadMore() {
@@ -230,9 +297,7 @@ fun InklessApp(store: Store) {
 
     MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
         Box(Modifier.fillMaxSize().background(bg)) {
-            if (!loaded) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color(0xFF0A84FF))
-            } else {
+            if (loaded) {
             Scaffold(containerColor = bg) { pad ->
                 Column(Modifier.fillMaxSize().padding(pad)) {
                     if (tab == 0) {
@@ -283,6 +348,10 @@ fun InklessApp(store: Store) {
                         ) { _, restoredFolders ->
                             folders.clear()
                             folders.addAll(restoredFolders)
+                            Warm.folders = restoredFolders.toList()
+                            // a restore can change every note: draw the next open from
+                            // what the reload below reads, not from what was on screen
+                            Warm.page = null
                             reload += 1
                             dataKey += 1
                         }
@@ -292,6 +361,9 @@ fun InklessApp(store: Store) {
 
             BottomChrome(tab, { tab = it }, dark) { editing = null; editorOpen = true }
 
+            } else if (slow) {
+                // only a load that is genuinely taking a while shows this
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color(0xFF0A84FF))
             }
 
             if (editorOpen) {
@@ -335,6 +407,7 @@ fun InklessApp(store: Store) {
                             )
                         )
                         store.saveFolders(folders)
+                        Warm.folders = folders.toList()
                         newFolderOpen = false
                     }
                 )
