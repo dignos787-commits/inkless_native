@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -88,7 +87,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -215,45 +213,43 @@ internal fun FolderTile(
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val measurer = rememberTextMeasurer()
-    // the tile is a bitmap now, so the emoji style it used to give its Text is handed
-    // to the measurer that draws it: same style, same size, same place, and the same
-    // colour Text would have used for an emoji that is not a colour glyph
-    val emojiStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 34.sp))
+    // the styles the emoji, the name and the count used to be given, handed to the
+    // measurer that draws them into the tile: same font, same size, same colour, and
+    // the same colour Text would have used for an emoji that is not a colour glyph
+    val base = LocalTextStyle.current
+    val emojiStyle = base.merge(TextStyle(fontSize = 34.sp))
     val emojiColor = if (emojiStyle.color == Color.Unspecified) LocalContentColor.current else emojiStyle.color
+    val nameStyle = base.merge(TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+    val countStyle = base.merge(TextStyle(fontSize = 10.5.sp))
     val sidePx = with(density) { side.roundToPx() }
+    val gapPx = with(density) { 7.dp.roundToPx() }
     // drawn once and kept: coming back to the folders row copies a picture instead of
-    // laying out two emoji, building the clip layers and running the blur again
-    val art = remember(f.color, f.emoji, sidePx, density.fontScale, emojiColor) {
-        FolderArt.tile(measurer, emojiStyle, emojiColor, f.emoji, f.color, sidePx, density, direction)
-    }
-    Column(
-        Modifier.fillMaxWidth().clickable { onClick() },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Canvas(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            val w = size.width.roundToInt()
-            val h = size.height.roundToInt()
-            if (w > 0 && h > 0) {
-                drawImage(
-                    image = art,
-                    srcOffset = IntOffset.Zero,
-                    srcSize = IntSize(art.width, art.height),
-                    dstOffset = IntOffset.Zero,
-                    dstSize = IntSize(w, h),
-                    filterQuality = FilterQuality.None
-                )
-            }
-        }
-        Spacer(Modifier.height(7.dp))
-        Text(
-            f.name,
-            color = fg,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+    // laying out an emoji and two lines of text for every folder on the page
+    val art = remember(f.color, f.emoji, f.name, count, sidePx, gapPx, density.fontScale, emojiColor, fg, muted) {
+        FolderArt.tile(
+            measurer, emojiStyle, emojiColor, nameStyle, countStyle, fg, muted,
+            f.emoji, f.name, count, f.color, sidePx, gapPx, density, direction
         )
-        Text("$count notes", color = muted, fontSize = 10.5.sp, maxLines = 1)
+    }
+    Canvas(
+        Modifier
+            // the size the picture was drawn at, so the copy is one pixel onto one pixel
+            // and the name stays as sharp as the text it replaced
+            .size(side, with(density) { art.height.toDp() })
+            .clickable { onClick() }
+    ) {
+        val w = size.width.roundToInt()
+        val h = size.height.roundToInt()
+        if (w > 0 && h > 0) {
+            drawImage(
+                image = art,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(art.width, art.height),
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(w, h),
+                filterQuality = FilterQuality.None
+            )
+        }
     }
 }
 
