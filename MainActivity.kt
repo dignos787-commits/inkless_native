@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // how many notes the home list holds at a time
 private const val PAGE = 60
@@ -84,9 +88,42 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// a note with everything its card shows already worked out, so drawing a card
+// never formats a date or lays out a whole body
+internal class Card(
+    val note: Note,
+    val title: String,
+    val preview: String,
+    val date: String
+)
+
+// how much of a body a card can show; a card shows at most four short lines, and
+// a Text with maxLines still lays out every character it is given
+private const val PREVIEW = 320
+
+// the first PREVIEW characters of a body, never cutting an emoji in half
+private fun previewOf(body: String): String {
+    if (body.length <= PREVIEW) return body
+    val end = if (Character.isHighSurrogate(body[PREVIEW - 1])) PREVIEW - 1 else PREVIEW
+    return body.substring(0, end)
+}
+
+// built on the database thread, never while the list is being drawn
+private fun cards(rows: List<Note>): List<Card> {
+    val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.ENGLISH)
+    return rows.map { n ->
+        Card(
+            note = n,
+            title = n.title.ifBlank { "Untitled" },
+            preview = previewOf(n.body),
+            date = fmt.format(Date(n.updated))
+        )
+    }
+}
+
 // one read of the home page: the rows on screen, how many there are in all, and the folder numbers
 private class Page(
-    val rows: List<Note>,
+    val cards: List<Card>,
     val count: Int,
     val all: Int,
     val counts: Map<Long, Int>
@@ -100,7 +137,7 @@ fun InklessApp(store: Store) {
     val scope = rememberCoroutineScope()
 
     // only the notes in view are held in memory
-    val notes = remember { mutableStateListOf<Note>() }
+    val notes = remember { mutableStateListOf<Card>() }
     val folders = remember { mutableStateListOf<Folder>() }
     var total by remember { mutableStateOf(0) }
     var allNotes by remember { mutableStateOf(0) }
@@ -115,6 +152,10 @@ fun InklessApp(store: Store) {
     var dataKey by remember { mutableStateOf(0) }
     // counts reads so a slow load cannot land on top of a newer one
     var seq by remember { mutableStateOf(0) }
+
+    // the list state lives out here: Home leaves composition when another tab is
+    // picked, and with the state inside it the list went back to the top every time
+    val grid = rememberLazyGridState()
 
     var editing by remember { mutableStateOf<Note?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
@@ -142,7 +183,7 @@ fun InklessApp(store: Store) {
         val page = withContext(Dispatchers.IO) {
             store.awaitWrites()
             Page(
-                rows = store.page(query, chosen, sort, 0, PAGE),
+                cards = cards(store.page(query, chosen, sort, 0, PAGE)),
                 count = store.count(query, chosen),
                 all = store.totalNotes(),
                 counts = store.folderCounts()
@@ -150,12 +191,16 @@ fun InklessApp(store: Store) {
         }
         if (mine != seq) return@LaunchedEffect
         notes.clear()
-        notes.addAll(page.rows)
+        notes.addAll(page.cards)
         total = page.count
         allNotes = page.all
         counts = page.counts
         loaded = true
     }
+
+    // a new search, sort or folder starts at the top of the list (only when one of
+    // them really changed, not every time the Home tab comes back)
+    LaunchedEffect(query, chosen, sort) { grid.scrollToItem(0) }
 
     // folder numbers only, after a note was saved or deleted in place
     LaunchedEffect(dataKey) {
@@ -177,7 +222,7 @@ fun InklessApp(store: Store) {
         val f = chosen
         loadingMore = true
         scope.launch {
-            val more = withContext(Dispatchers.IO) { store.page(q, f, s, at, PAGE) }
+            val more = withContext(Dispatchers.IO) { cards(store.page(q, f, s, at, PAGE)) }
             if (mine == seq && q == query && s == sort && f == chosen) notes.addAll(more)
             loadingMore = false
         }
@@ -193,6 +238,7 @@ fun InklessApp(store: Store) {
                     if (tab == 0) {
                         HomeV2(
                             notes = notes,
+                            state = grid,
                             total = total,
                             folders = folders,
                             counts = counts,
@@ -258,15 +304,15 @@ fun InklessApp(store: Store) {
                     muted = muted,
                     onCancel = { editorOpen = false },
                     onDelete = { note ->
-                        notes.removeAll { it.id == note.id }
+                        notes.removeAll { it.note.id == note.id }
                         total = (total - 1).coerceAtLeast(0)
                         store.deleteNote(note.id)
                         dataKey += 1
                         editorOpen = false
                     },
                     onSave = { note ->
-                        val i = notes.indexOfFirst { it.id == note.id }
-                        if (i >= 0) notes[i] = note else reload += 1
+                        val i = notes.indexOfFirst { it.note.id == note.id }
+                        if (i >= 0) notes[i] = cards(listOf(note)).first() else reload += 1
                         store.upsert(note)
                         dataKey += 1
                         editorOpen = false
