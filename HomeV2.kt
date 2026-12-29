@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,6 +33,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -45,6 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -52,6 +56,9 @@ private var navHidden by mutableStateOf(false)
 private var introDone = false
 private val Blue = Color(0xFF0A84FF)
 private val SORTS = listOf("Last edited", "Date created", "Title A to Z", "Colour")
+// the height of the "Folders" heading above the tiles: the row window is worked out
+// from where the block sits in the list, so this has to be a known height
+private val TITLE_H = 40.dp
 private val VIEWS = listOf("Grid view", "Title view", "Preview view")
 
 private const val I_SEARCH = "M10.500 4a6.500 6.500 0 1 1 0 13a6.500 6.500 0 0 1 0-13zM15.500 15.500L20 20"
@@ -160,6 +167,7 @@ private fun Folders(
     fg: Color,
     muted: Color,
     width: Dp,
+    grid: LazyGridState,
     onPick: (Long) -> Unit,
     onNewFolder: () -> Unit
 ) {
@@ -176,8 +184,53 @@ private fun Folders(
         if (open) full else rowH * 2.45f + 10.dp,
         spring(dampingRatio = 0.85f, stiffness = 260f)
     )
+
+    // one row of tiles is the tile, its two text lines, and the gap under it. Measured
+    // rather than assumed: the two lines carry the theme's line height, so this is the
+    // distance the rows are really placed at.
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val base = LocalTextStyle.current
+    val nameStyle = base.merge(TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+    val countStyle = base.merge(TextStyle(fontSize = 10.5.sp))
+    val sidePx = with(density) { side.roundToPx() }
+    val gapPx = with(density) { 7.dp.roundToPx() }
+    val pitch = remember(sidePx, gapPx, nameStyle, countStyle) {
+        with(density) { FolderArt.tileHeight(measurer, nameStyle, countStyle, sidePx, gapPx).toDp() + 10.dp }
+    }
+
+    // which rows are worth composing: the ones the screen can show. Collapsed that is
+    // the two and a bit rows the block is tall; expanded, the part of the block inside
+    // the list's viewport. Composing all of them was the stall: with forty folders the
+    // row was building forty tiles, eighty text lines and forty node trees every time
+    // it came back on screen, for the eight tiles actually in view.
+    val pitchPx = with(density) { pitch.toPx() }
+    val titlePx = with(density) { TITLE_H.toPx() }
+    val window by remember(grid, open, rows.size, pitchPx, titlePx) {
+        derivedStateOf {
+            val last = rows.size - 1
+            if (last < 0) {
+                IntRange.EMPTY
+            } else if (!open) {
+                0..minOf(2, last)
+            } else {
+                val info = grid.layoutInfo
+                val top = info.visibleItemsInfo.firstOrNull { it.key == "folders" }?.offset?.y ?: 0
+                val from = (-top - titlePx) / pitchPx
+                val to = (-top - titlePx + info.viewportSize.height) / pitchPx
+                // one row of slack at each end: the pitch is measured from a sample
+                // name, and a name in a taller script can make a row a few pixels
+                // taller, which would otherwise leave a thin gap at the top edge
+                val first = (floor(from).toInt() - 1).coerceIn(0, last)
+                val end = (ceil(to).toInt() + 1).coerceIn(first, last)
+                first..end
+            }
+        }
+    }
+    val topPad = if (window.isEmpty()) 0.dp else pitch * window.first
+
     Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.height(TITLE_H), verticalAlignment = Alignment.CenterVertically) {
             Text("Folders", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Box(
                 Modifier.size(40.dp).clip(CircleShape).semantics { contentDescription = "New folder" }
@@ -203,10 +256,13 @@ private fun Folders(
                 }
         ) {
             Column(
-                Modifier.wrapContentHeight(Alignment.Top, unbounded = true),
+                Modifier
+                    .wrapContentHeight(Alignment.Top, unbounded = true)
+                    .padding(top = topPad),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                for (row in rows) {
+                for (i in window) {
+                    val row = rows[i]
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         for (f in row) {
                             Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
@@ -346,7 +402,7 @@ internal fun HomeV2(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item(key = "folders", contentType = "folders", span = { GridItemSpan(maxLineSpan) }) {
-                    Folders(folders, counts, chosen, dark, fg, muted, folderWidth, { onChosen(it) }, onNewFolder)
+                    Folders(folders, counts, chosen, dark, fg, muted, folderWidth, grid, { onChosen(it) }, onNewFolder)
                 }
                 item(key = "notesbar", contentType = "notesbar", span = { GridItemSpan(maxLineSpan) }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
