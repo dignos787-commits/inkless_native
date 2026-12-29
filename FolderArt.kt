@@ -44,28 +44,6 @@ internal object FolderArt {
         }
     }
 
-    /** How tall the tile is for a given square, in pixels: square, gap, name, count. */
-    fun tileHeight(measurer: TextMeasurer, nameStyle: TextStyle, countStyle: TextStyle, sidePx: Int, gapPx: Int): Int {
-        val side = sidePx.coerceAtLeast(1)
-        val nameH = measurer.measure(
-            text = AnnotatedString("Ag"),
-            style = nameStyle,
-            overflow = TextOverflow.Ellipsis,
-            softWrap = true,
-            maxLines = 1,
-            constraints = Constraints(maxWidth = side)
-        ).size.height
-        val countH = measurer.measure(
-            text = AnnotatedString("0"),
-            style = countStyle,
-            overflow = TextOverflow.Clip,
-            softWrap = true,
-            maxLines = 1,
-            constraints = Constraints(maxWidth = side)
-        ).size.height
-        return side + gapPx + nameH + countH
-    }
-
     /**
      * The finished tile for one folder at one size, from memory when it was drawn
      * before. Called from composition, so a folder that comes back on screen costs a
