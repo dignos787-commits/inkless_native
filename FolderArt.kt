@@ -1,11 +1,8 @@
 package inkless.pilot
 // FOLDER ART: each folder tile is drawn once into a small bitmap and kept, so the
 // folders row can come back on screen by copying pictures instead of drawing a dozen
-// tiles again: no emoji text layout and no clip layers per tile.
-// The drawing below is the same drawing the tile used to do live, at the same size.
-// The one difference: the emoji that shows through the pocket is a flat translucent
-// copy instead of a blurred one. The blur cost a pixel pass per tile for a hint that
-// is read as "there is something in the pocket", not as a picture.
+// tiles again. The picture holds the whole tile, its name and its note count, so
+// coming back to the row lays out no text at all: one drawImage per folder.
 
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -34,9 +31,9 @@ internal object FolderArt {
     // so this is the one value to move if the pocket looks too strong.
     private const val POCKET_ALPHA = 0.55f
 
-    // a tile is about 340x340 on a 4x screen, so this holds ten or so tiles: the row
-    // that is on screen stays, and the oldest is dropped instead of growing for ever
-    private const val MAX_BYTES = 4 * 1024 * 1024
+    // a tile is about 230x370 on a 2.6x screen, so this holds sixteen of them: a whole
+    // visible row of twelve stays, and the oldest is dropped instead of growing for ever
+    private const val MAX_BYTES = 6 * 1024 * 1024
     private var bytes = 0
 
     private val cache = object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {
@@ -45,6 +42,28 @@ internal object FolderArt {
             eldest?.value?.let { bytes -= it.width * it.height * 4 }
             return true
         }
+    }
+
+    /** How tall the tile is for a given square, in pixels: square, gap, name, count. */
+    fun tileHeight(measurer: TextMeasurer, nameStyle: TextStyle, countStyle: TextStyle, sidePx: Int, gapPx: Int): Int {
+        val side = sidePx.coerceAtLeast(1)
+        val nameH = measurer.measure(
+            text = AnnotatedString("Ag"),
+            style = nameStyle,
+            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = side)
+        ).size.height
+        val countH = measurer.measure(
+            text = AnnotatedString("0"),
+            style = countStyle,
+            overflow = TextOverflow.Clip,
+            softWrap = true,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = side)
+        ).size.height
+        return side + gapPx + nameH + countH
     }
 
     /**
@@ -56,17 +75,27 @@ internal object FolderArt {
         measurer: TextMeasurer,
         emojiStyle: TextStyle,
         emojiColor: Color,
+        nameStyle: TextStyle,
+        countStyle: TextStyle,
+        nameColor: Color,
+        countColor: Color,
         emoji: String,
+        name: String,
+        count: Int,
         colorIndex: Int,
         sidePx: Int,
+        gapPx: Int,
         density: Density,
         direction: LayoutDirection
     ): ImageBitmap {
         val side = sidePx.coerceAtLeast(1)
-        val key = colorIndex.toString() + '|' + emoji + '|' + side + '|' +
-            (density.fontScale * 100f).roundToInt() + '|' + emojiColor.value
+        val key = colorIndex.toString() + '|' + emoji + '|' + name + '|' + count + '|' + side + '|' + gapPx + '|' +
+            (density.fontScale * 100f).roundToInt() + '|' + emojiColor.value + '|' + nameColor.value + '|' + countColor.value
         cache[key]?.let { return it }
-        val art = render(measurer, emojiStyle, emojiColor, emoji, colorIndex, side, density, direction)
+        val art = render(
+            measurer, emojiStyle, emojiColor, nameStyle, countStyle, nameColor, countColor,
+            emoji, name, count, colorIndex, side, gapPx, density, direction
+        )
         cache[key] = art
         bytes += art.width * art.height * 4
         return art
@@ -76,15 +105,23 @@ internal object FolderArt {
         measurer: TextMeasurer,
         emojiStyle: TextStyle,
         emojiColor: Color,
+        nameStyle: TextStyle,
+        countStyle: TextStyle,
+        nameColor: Color,
+        countColor: Color,
         emoji: String,
+        name: String,
+        count: Int,
         colorIndex: Int,
         side: Int,
+        gapPx: Int,
         density: Density,
         direction: LayoutDirection
     ): ImageBitmap {
-        val count = FolderLight.size
-        val back = FolderLight[((colorIndex % count) + count) % count]
-        val layout = measurer.measure(
+        val colors = FolderLight.size
+        val back = FolderLight[((colorIndex % colors) + colors) % colors]
+
+        val emojiLayout = measurer.measure(
             text = AnnotatedString(emoji),
             style = emojiStyle,
             overflow = TextOverflow.Clip,
@@ -94,12 +131,36 @@ internal object FolderArt {
         )
         // the placement iconOffset() used to make: centred across, a tenth of the tile
         // above the middle
-        val x = ((side - layout.size.width) / 2).toFloat()
-        val y = ((side - layout.size.height) / 2 - (side * 0.10f).roundToInt()).toFloat()
+        val ex = ((side - emojiLayout.size.width) / 2).toFloat()
+        val ey = ((side - emojiLayout.size.height) / 2 - (side * 0.10f).roundToInt()).toFloat()
+
+        // the two lines under the square, measured exactly as the Text composables that
+        // used to sit there measured them: same style, same one line, same ellipsis on
+        // the name, same clip on the count
+        val nameLayout = measurer.measure(
+            text = AnnotatedString(if (name.isEmpty()) " " else name),
+            style = nameStyle,
+            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = side)
+        )
+        val countLayout = measurer.measure(
+            text = AnnotatedString("$count notes"),
+            style = countStyle,
+            overflow = TextOverflow.Clip,
+            softWrap = true,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = side)
+        )
 
         val w = side.toFloat()
-        val art = ImageBitmap(side, side)
-        CanvasDrawScope().draw(density, direction, Canvas(art), Size(w, w)) {
+        val nameTop = side + gapPx
+        val countTop = nameTop + nameLayout.size.height
+        val h = countTop + countLayout.size.height
+
+        val art = ImageBitmap(side, h)
+        CanvasDrawScope().draw(density, direction, Canvas(art), Size(w, h.toFloat())) {
             clipPath(roundedSquare(w, 24.dp.toPx())) {
                 drawRoundRect(
                     brush = Brush.verticalGradient(listOf(lighten(back, 0.28f), back)),
@@ -107,7 +168,7 @@ internal object FolderArt {
                 )
                 // the top half of the emoji, standing above the pocket
                 clipPath(abovePocketPath(w, w)) {
-                    drawText(layout, color = emojiColor, topLeft = Offset(x, y))
+                    drawText(emojiLayout, color = emojiColor, topLeft = Offset(ex, ey))
                 }
                 drawPath(
                     pocketPath(w, w),
@@ -116,9 +177,21 @@ internal object FolderArt {
                 // the same emoji, same place, seen through the pocket: one flat
                 // translucent copy. No blur pass, no second bitmap.
                 clipPath(pocketPath(w, w)) {
-                    drawText(layout, color = emojiColor, topLeft = Offset(x, y), alpha = POCKET_ALPHA)
+                    drawText(emojiLayout, color = emojiColor, topLeft = Offset(ex, ey), alpha = POCKET_ALPHA)
                 }
             }
+            // the name and the count, centred under the square the way the Column used
+            // to centre them
+            drawText(
+                nameLayout,
+                color = nameColor,
+                topLeft = Offset(((side - nameLayout.size.width) / 2).toFloat(), nameTop.toFloat())
+            )
+            drawText(
+                countLayout,
+                color = countColor,
+                topLeft = Offset(((side - countLayout.size.width) / 2).toFloat(), countTop.toFloat())
+            )
         }
         return art
     }
