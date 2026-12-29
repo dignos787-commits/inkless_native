@@ -9,12 +9,27 @@ android {
     namespace 'inkless.pilot'
     compileSdk 34
 
+    // CI restores debug.keystore from the KEYSTORE_BASE64 secret. The same key signs
+    // both build types, so a release APK installs over a debug one (same certificate).
+    // The release config is only created when that file is present, so a build from
+    // source without the secret (F-Droid, a plain clone) still compiles and simply
+    // produces an unsigned release APK that the builder signs itself.
+    def hasSigningKey = rootProject.file("debug.keystore").exists()
+
     signingConfigs {
         debug {
             storeFile rootProject.file("debug.keystore")
             storePassword "android"
             keyAlias "androiddebugkey"
             keyPassword "android"
+        }
+        if (hasSigningKey) {
+            release {
+                storeFile rootProject.file("debug.keystore")
+                storePassword "android"
+                keyAlias "androiddebugkey"
+                keyPassword "android"
+            }
         }
     }
 
@@ -40,7 +55,12 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            minifyEnabled false
+            if (hasSigningKey) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
