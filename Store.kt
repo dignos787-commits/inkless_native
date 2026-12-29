@@ -35,7 +35,7 @@ internal const val SORT_COLOR = 3
 
 private const val COLS = "id,title,body,color,updated,pinned,folderId"
 
-private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", null, 2) {
+private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, body TEXT, color INTEGER, " +
@@ -53,14 +53,24 @@ private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", nul
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_updated ON notes(updated)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_pinned ON notes(pinned, updated)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_folder ON notes(folderId, updated)")
+        // a folder page is ordered pinned, then updated: without this one SQLite
+        // reads every note of the folder and sorts them for each page
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_folder_pin ON notes(folderId, pinned, updated)")
+        // "Date created" is ordered pinned, then id (the rowid): this orders it in the index
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_created ON notes(pinned, id)")
     }
 }
 
 class Store(context: Context) {
 
     private val app = context.applicationContext
-    private val old = app.getSharedPreferences("inkless_notes", Context.MODE_PRIVATE)
     private val folderPrefs = app.getSharedPreferences("inkless_folders", Context.MODE_PRIVATE)
+
+    // the notes of the old SharedPreferences build. This is only opened while they are
+    // being moved: opening the file makes Android read the whole thing into memory at
+    // every launch, and it is never read again once the move is done.
+    private val old: android.content.SharedPreferences
+        get() = app.getSharedPreferences("inkless_notes", Context.MODE_PRIVATE)
 
     // ------------------------------------------------------------------ reads
 
@@ -246,9 +256,17 @@ class Store(context: Context) {
 
     private fun db(): Db = helper ?: Db(app).also { helper = it }
 
+    // asked once per Store instead of on every query
+    private var ready = false
+
     private fun ensureReady() {
-        if (folderPrefs.getBoolean("moved", false)) return
+        if (ready) return
+        if (folderPrefs.getBoolean("moved", false)) {
+            ready = true
+            return
+        }
         moveOldNotes(db().writableDatabase)
+        ready = true
     }
 
     private fun insert(db: SQLiteDatabase, n: Note) {
