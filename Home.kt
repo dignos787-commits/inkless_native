@@ -44,6 +44,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -61,8 +63,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -80,11 +82,16 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
@@ -175,84 +182,7 @@ internal fun TopBar(
 }
 
 
-@Composable
-internal fun FoldersBlock(
-    folders: List<Folder>,
-    notes: List<Note>,
-    expanded: Boolean,
-    onExpand: () -> Unit,
-    onNewFolder: () -> Unit,
-    onOpenFolder: (Folder) -> Unit,
-    dark: Boolean,
-    fg: Color,
-    muted: Color
-) {
-    val limit = if (expanded) folders.size else minOf(8, folders.size)
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Folders",
-                color = fg,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onNewFolder, modifier = Modifier.size(30.dp)) {
-                PlusIcon(fg, 15.dp)
-            }
-        }
-        var i = 0
-        while (i < limit) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                for (j in 0 until 4) {
-                    val f = folders.getOrNull(i + j)
-                    Box(Modifier.weight(1f)) {
-                        if (f != null) {
-                            FolderTile(
-                                f = f,
-                                count = notes.count { it.folderId == f.id },
-                                dark = dark,
-                                fg = fg,
-                                muted = muted,
-                                onClick = { onOpenFolder(f) }
-                            )
-                        }
-                    }
-                }
-            }
-            i += 4
-        }
-        if (folders.size > 8) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onExpand() }
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (expanded) "Show less" else "Show more",
-                    color = Color(0xFF8FB6E8),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(Modifier.width(6.dp))
-                ChevronIcon(Color(0xFF8FB6E8), 12.dp, !expanded)
-            }
-        }
-    }
-}
-
-
-private fun pocketPath(w: Float, h: Float): Path = Path().apply {
+internal fun pocketPath(w: Float, h: Float): Path = Path().apply {
     moveTo(0f, h * 0.40f)
     lineTo(w * 0.22f, h * 0.40f)
     lineTo(w * 0.42f, h * 0.53f)
@@ -262,37 +192,14 @@ private fun pocketPath(w: Float, h: Float): Path = Path().apply {
     close()
 }
 
-private fun pocketShape(): Shape = GenericShape { s, _ ->
-    moveTo(0f, s.height * 0.40f)
-    lineTo(s.width * 0.22f, s.height * 0.40f)
-    lineTo(s.width * 0.42f, s.height * 0.53f)
-    lineTo(s.width, s.height * 0.53f)
-    lineTo(s.width, s.height)
-    lineTo(0f, s.height)
+internal fun abovePocketPath(w: Float, h: Float): Path = Path().apply {
+    moveTo(0f, 0f)
+    lineTo(w, 0f)
+    lineTo(w, h * 0.53f)
+    lineTo(w * 0.42f, h * 0.53f)
+    lineTo(w * 0.22f, h * 0.40f)
+    lineTo(0f, h * 0.40f)
     close()
-}
-
-private fun abovePocketShape(): Shape = GenericShape { s, _ ->
-    fillType = PathFillType.EvenOdd
-    addRect(Rect(0f, 0f, s.width, s.height))
-    moveTo(0f, s.height * 0.40f)
-    lineTo(s.width * 0.22f, s.height * 0.40f)
-    lineTo(s.width * 0.42f, s.height * 0.53f)
-    lineTo(s.width, s.height * 0.53f)
-    lineTo(s.width, s.height)
-    lineTo(0f, s.height)
-    close()
-}
-
-// the folder icon sits a tenth of the tile height above the middle of the tile. The
-// offset is worked out while placing the icon, from the tile it is being placed in, so
-// the tile does not need a BoxWithConstraints (a subcomposition of its own) to know its
-// own size, and no extra layer is created for it either.
-private fun Modifier.iconOffset(): Modifier = this.layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-    val x = (constraints.maxWidth - placeable.width) / 2
-    val y = (constraints.maxHeight - placeable.height) / 2 - (constraints.maxHeight * 0.10f).roundToInt()
-    layout(placeable.width, placeable.height) { placeable.place(x, y) }
 }
 
 @Composable
@@ -302,47 +209,39 @@ internal fun FolderTile(
     dark: Boolean,
     fg: Color,
     muted: Color,
+    side: Dp,
     onClick: () -> Unit
 ) {
-    val back = FolderLight[f.color % FolderLight.size]
-    val pocketShapeV = remember { pocketShape() }
-    val aboveShape = remember { abovePocketShape() }
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val measurer = rememberTextMeasurer()
+    // the tile is a bitmap now, so the emoji style it used to give its Text is handed
+    // to the measurer that draws it: same style, same size, same place, and the same
+    // colour Text would have used for an emoji that is not a colour glyph
+    val emojiStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 34.sp))
+    val emojiColor = if (emojiStyle.color == Color.Unspecified) LocalContentColor.current else emojiStyle.color
+    val sidePx = with(density) { side.roundToPx() }
+    // drawn once and kept: coming back to the folders row copies a picture instead of
+    // laying out two emoji, building the clip layers and running the blur again
+    val art = remember(f.color, f.emoji, sidePx, density.fontScale, emojiColor) {
+        FolderArt.tile(measurer, emojiStyle, emojiColor, f.emoji, f.color, sidePx, density, direction)
+    }
     Column(
         Modifier.fillMaxWidth().clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // a plain Box, not BoxWithConstraints: a subcomposition per tile is what made a
-        // whole row of tiles cost a frame when the block came back into view. The icon
-        // still sits a tenth of the tile height above the middle, placed by iconOffset().
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(24.dp))
-        ) {
-            Canvas(Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                drawRoundRect(
-                    brush = Brush.verticalGradient(listOf(lighten(back, 0.28f), back)),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.26f)
+        Canvas(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            val w = size.width.roundToInt()
+            val h = size.height.roundToInt()
+            if (w > 0 && h > 0) {
+                drawImage(
+                    image = art,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(art.width, art.height),
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(w, h),
+                    filterQuality = FilterQuality.None
                 )
-            }
-            Box(Modifier.matchParentSize().clip(aboveShape)) {
-                Text(f.emoji, fontSize = 34.sp, modifier = Modifier.iconOffset())
-            }
-            Canvas(Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                drawPath(
-                    pocketPath(w, h),
-                    Brush.verticalGradient(listOf(lighten(back, 0.42f), lighten(back, 0.22f)))
-                )
-            }
-            Box(Modifier.matchParentSize().clip(pocketShapeV)) {
-                Box(Modifier.matchParentSize().blur(3.dp).alpha(0.55f)) {
-                    Text(f.emoji, fontSize = 34.sp, modifier = Modifier.iconOffset())
-                }
             }
         }
         Spacer(Modifier.height(7.dp))
@@ -358,55 +257,6 @@ internal fun FolderTile(
     }
 }
 
-
-@Composable
-internal fun FoldersPage(
-    folders: List<Folder>,
-    notes: List<Note>,
-    dark: Boolean,
-    fg: Color,
-    muted: Color,
-    onOpenFolder: (Folder) -> Unit,
-    onNewFolder: () -> Unit
-) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Folders", color = fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).clickable { onNewFolder() },
-                contentAlignment = Alignment.Center
-            ) { PlusIcon(fg, 17.dp) }
-        }
-        if (folders.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No folders yet", color = muted, fontSize = 14.sp)
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 110.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(folders, key = { it.id }) { f ->
-                    FolderTile(
-                        f = f,
-                        count = notes.count { it.folderId == f.id },
-                        dark = dark,
-                        fg = fg,
-                        muted = muted,
-                        onClick = { onOpenFolder(f) }
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun GraphPage(fg: Color, muted: Color) {
