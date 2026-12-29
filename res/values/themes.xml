@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colour Android paints the window with before the app draws its first frame.
+     It is the same colour as the app's own background, so opening or reopening the app
+     is one continuous colour and the notes appear without a flash of another shade. -->
+<resources>
+    <style name="Theme.Inkless" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FFF6F8FA</item>
+        <item name="android:colorBackground">#FFF6F8FA</item>
+        <item name="android:statusBarColor">#FFF6F8FA</item>
+        <item name="android:navigationBarColor">#FFF6F8FA</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+</resources>
