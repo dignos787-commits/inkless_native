@@ -16,6 +16,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -157,10 +159,22 @@ private fun Folders(
     dark: Boolean,
     fg: Color,
     muted: Color,
+    width: Dp,
     onPick: (Long) -> Unit,
     onNewFolder: () -> Unit
 ) {
-    var open by remember { mutableStateOf(false) }
+    // saved, so scrolling this block out of view and back does not fold it up again
+    var open by rememberSaveable { mutableStateOf(false) }
+    val more = folders.size > 8
+    // the width comes from the page, so every height below is known before this block
+    // is measured: no subcomposition inside the list item, no second measure pass
+    val rowH = ((width - 30.dp) / 4).coerceAtLeast(1.dp) + 44.dp
+    val rows = folders.chunked(4)
+    val full = rowH * rows.size + 10.dp * (rows.size - 1).coerceAtLeast(0)
+    val height by animateDpAsState(
+        if (open) full else rowH * 2.45f + 10.dp,
+        spring(dampingRatio = 0.85f, stiffness = 260f)
+    )
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Folders", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -170,16 +184,8 @@ private fun Folders(
                 contentAlignment = Alignment.Center
             ) { PlusIcon(fg, 15.dp) }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val more = folders.size > 8
-            val rowH = (maxWidth - 30.dp) / 4 + 44.dp
-            val rows = (folders.size + 3) / 4
-            val full = rowH * rows + 10.dp * (rows - 1).coerceAtLeast(0)
-            val height by animateDpAsState(
-                if (open) full else rowH * 2.45f + 10.dp,
-                spring(dampingRatio = 0.85f, stiffness = 260f)
-            )
-            val box = if (!more) Modifier.fillMaxWidth() else Modifier
+        Box(
+            if (!more) Modifier.fillMaxWidth() else Modifier
                 .fillMaxWidth()
                 .height(height)
                 .clip(RectangleShape)
@@ -194,27 +200,26 @@ private fun Folders(
                         blendMode = BlendMode.DstIn
                     )
                 }
-            Box(box) {
-                Column(
-                    Modifier.wrapContentHeight(Alignment.Top, unbounded = true),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    for (row in folders.chunked(4)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (f in row) {
-                                Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
-                                    FolderTile(f, counts[f.id] ?: 0, dark, fg, muted) {
-                                        onPick(if (chosen == f.id) 0L else f.id)
-                                    }
+        ) {
+            Column(
+                Modifier.wrapContentHeight(Alignment.Top, unbounded = true),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                for (row in rows) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (f in row) {
+                            Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
+                                FolderTile(f, counts[f.id] ?: 0, dark, fg, muted) {
+                                    onPick(if (chosen == f.id) 0L else f.id)
                                 }
                             }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
         }
-        if (folders.size > 8) {
+        if (more) {
             Box(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = !open }.padding(8.dp),
                 contentAlignment = Alignment.Center
@@ -327,36 +332,41 @@ internal fun HomeV2(
             modifier = Modifier.padding(start = 16.dp, top = 14.dp)
         )
         SearchBar(query, onQuery, fg, muted, surface)
-        LazyVerticalGrid(
-            state = grid,
-            columns = GridCells.Fixed(if (view == 0) 3 else 1),
-            modifier = Modifier.fillMaxSize().nestedScroll(scroll),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Folders(folders, counts, chosen, dark, fg, muted, { onChosen(it) }, onNewFolder)
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Notes", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    IconMenu("Sort notes", I_SORT, SORTS, sort, surface) { onSort(it) }
-                    IconMenu("Change view", I_VIEWS[view], VIEWS, view, surface) {
-                        view = it; prefs.edit().putInt("view", it).apply()
+        // the width is measured here once, not inside the list: the folder block needs it
+        // to work out its own height before it is composed
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val folderWidth = (maxWidth - 32.dp).coerceAtLeast(0.dp)
+            LazyVerticalGrid(
+                state = grid,
+                columns = GridCells.Fixed(if (view == 0) 3 else 1),
+                modifier = Modifier.fillMaxSize().nestedScroll(scroll),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item(key = "folders", contentType = "folders", span = { GridItemSpan(maxLineSpan) }) {
+                    Folders(folders, counts, chosen, dark, fg, muted, folderWidth, { onChosen(it) }, onNewFolder)
+                }
+                item(key = "notesbar", contentType = "notesbar", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Notes", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        IconMenu("Sort notes", I_SORT, SORTS, sort, surface) { onSort(it) }
+                        IconMenu("Change view", I_VIEWS[view], VIEWS, view, surface) {
+                            view = it; prefs.edit().putInt("view", it).apply()
+                        }
                     }
                 }
-            }
-            if (notes.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text("No notes here. Tap + to write one.", color = muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 24.dp))
+                if (notes.isEmpty()) {
+                    item(key = "empty", contentType = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        Text("No notes here. Tap + to write one.", color = muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 24.dp))
+                    }
                 }
-            }
-            items(notes, key = { it.note.id }) { c -> NoteTile(c, view, dark, fg) { onOpen(c.note) } }
-            if (loadingMore) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(22.dp), color = Blue, strokeWidth = 2.dp)
+                items(notes, key = { it.note.id }, contentType = { "note" }) { c -> NoteTile(c, view, dark, fg) { onOpen(c.note) } }
+                if (loadingMore) {
+                    item(key = "loading", contentType = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(22.dp), color = Blue, strokeWidth = 2.dp)
+                        }
                     }
                 }
             }
