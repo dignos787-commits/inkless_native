@@ -14,7 +14,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,7 +32,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -47,8 +45,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -159,7 +155,53 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
 }
 
 @Composable
-private fun Folders(
+private fun FolderHeading(fg: Color, onNewFolder: () -> Unit) {
+    Row(Modifier.height(TITLE_H), verticalAlignment = Alignment.CenterVertically) {
+        Text("Folders", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).semantics { contentDescription = "New folder" }
+                .clickable { onNewFolder() },
+            contentAlignment = Alignment.Center
+        ) { PlusIcon(fg, 15.dp) }
+    }
+}
+
+@Composable
+private fun FolderRow(
+    row: List<Folder>,
+    counts: Map<Long, Int>,
+    chosen: Long,
+    dark: Boolean,
+    fg: Color,
+    muted: Color,
+    side: Dp,
+    onPick: (Long) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (f in row) {
+            Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
+                FolderTile(f, counts[f.id] ?: 0, dark, fg, muted, side) {
+                    onPick(if (chosen == f.id) 0L else f.id)
+                }
+            }
+        }
+        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+@Composable
+private fun ShowMoreButton(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onClick() }.padding(8.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(label, color = Blue, fontSize = 13.sp) }
+}
+
+// the folded folders block: the heading, the two and a bit rows it is tall, the fade
+// over the last one, and Show more. Only the rows it can show are built: with forty
+// folders this used to build all ten rows every time it came back on screen.
+@Composable
+private fun FoldersBlock(
     folders: List<Folder>,
     counts: Map<Long, Int>,
     chosen: Long,
@@ -167,86 +209,25 @@ private fun Folders(
     fg: Color,
     muted: Color,
     width: Dp,
-    grid: LazyGridState,
     onPick: (Long) -> Unit,
-    onNewFolder: () -> Unit
+    onNewFolder: () -> Unit,
+    onShowMore: () -> Unit
 ) {
-    // saved, so scrolling this block out of view and back does not fold it up again
-    var open by rememberSaveable { mutableStateOf(false) }
     val more = folders.size > 8
-    // the width comes from the page, so every height below is known before this block
-    // is measured: no subcomposition inside the list item, no second measure pass
     val side = ((width - 30.dp) / 4).coerceAtLeast(1.dp)
     val rowH = side + 44.dp
-    val rows = folders.chunked(4)
-    val full = rowH * rows.size + 10.dp * (rows.size - 1).coerceAtLeast(0)
-    val height by animateDpAsState(
-        if (open) full else rowH * 2.45f + 10.dp,
-        spring(dampingRatio = 0.85f, stiffness = 260f)
-    )
-
-    // one row of tiles is the tile, its two text lines, and the gap under it. Measured
-    // rather than assumed: the two lines carry the theme's line height, so this is the
-    // distance the rows are really placed at.
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val base = LocalTextStyle.current
-    val nameStyle = base.merge(TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
-    val countStyle = base.merge(TextStyle(fontSize = 10.5.sp))
-    val sidePx = with(density) { side.roundToPx() }
-    val gapPx = with(density) { 7.dp.roundToPx() }
-    val pitch = remember(sidePx, gapPx, nameStyle, countStyle) {
-        with(density) { FolderArt.tileHeight(measurer, nameStyle, countStyle, sidePx, gapPx).toDp() + 10.dp }
-    }
-
-    // which rows are worth composing: the ones the screen can show. Collapsed that is
-    // the two and a bit rows the block is tall; expanded, the part of the block inside
-    // the list's viewport. Composing all of them was the stall: with forty folders the
-    // row was building forty tiles, eighty text lines and forty node trees every time
-    // it came back on screen, for the eight tiles actually in view.
-    val pitchPx = with(density) { pitch.toPx() }
-    val titlePx = with(density) { TITLE_H.toPx() }
-    val window by remember(grid, open, rows.size, pitchPx, titlePx) {
-        derivedStateOf {
-            val last = rows.size - 1
-            if (last < 0) {
-                IntRange.EMPTY
-            } else if (!open) {
-                0..minOf(2, last)
-            } else {
-                val info = grid.layoutInfo
-                val top = info.visibleItemsInfo.firstOrNull { it.key == "folders" }?.offset?.y ?: 0
-                val from = (-top - titlePx) / pitchPx
-                val to = (-top - titlePx + info.viewportSize.height) / pitchPx
-                // one row of slack at each end: the pitch is measured from a sample
-                // name, and a name in a taller script can make a row a few pixels
-                // taller, which would otherwise leave a thin gap at the top edge
-                val first = (floor(from).toInt() - 1).coerceIn(0, last)
-                val end = (ceil(to).toInt() + 1).coerceIn(first, last)
-                first..end
-            }
-        }
-    }
-    val topPad = if (window.isEmpty()) 0.dp else pitch * window.first
-
+    val rows = folders.chunked(4).take(3)
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.height(TITLE_H), verticalAlignment = Alignment.CenterVertically) {
-            Text("Folders", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).semantics { contentDescription = "New folder" }
-                    .clickable { onNewFolder() },
-                contentAlignment = Alignment.Center
-            ) { PlusIcon(fg, 15.dp) }
-        }
+        FolderHeading(fg, onNewFolder)
         Box(
             if (!more) Modifier.fillMaxWidth() else Modifier
                 .fillMaxWidth()
-                .height(height)
+                .height(rowH * 2.45f + 10.dp)
                 .clip(RectangleShape)
                 .graphicsLayer { alpha = 0.99f }
                 .drawWithContent {
                     drawContent()
-                    if (!open) drawRect(
+                    drawRect(
                         Brush.verticalGradient(
                             listOf(Color.Black, Color.Transparent),
                             startY = size.height - 64.dp.toPx(), endY = size.height
@@ -256,32 +237,13 @@ private fun Folders(
                 }
         ) {
             Column(
-                Modifier
-                    .wrapContentHeight(Alignment.Top, unbounded = true)
-                    .padding(top = topPad),
+                Modifier.wrapContentHeight(Alignment.Top, unbounded = true),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                for (i in window) {
-                    val row = rows[i]
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        for (f in row) {
-                            Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
-                                FolderTile(f, counts[f.id] ?: 0, dark, fg, muted, side) {
-                                    onPick(if (chosen == f.id) 0L else f.id)
-                                }
-                            }
-                        }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                }
+                for (row in rows) FolderRow(row, counts, chosen, dark, fg, muted, side, onPick)
             }
         }
-        if (more) {
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { open = !open }.padding(8.dp),
-                contentAlignment = Alignment.Center
-            ) { Text(if (open) "Show less" else "Show more", color = Blue, fontSize = 13.sp) }
-        }
+        if (more) ShowMoreButton("Show more", onShowMore)
     }
 }
 
@@ -359,6 +321,9 @@ internal fun HomeV2(
     val prefs = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
     var view by remember { mutableStateOf(prefs.getInt("view", 0)) }
     val surface = if (dark) Color(0xFF1C1D22) else Color.White
+    // the folders block: folded it is one item, open it is one item per row
+    var foldersOpen by rememberSaveable { mutableStateOf(false) }
+    val folderRows = folders.chunked(4)
 
     val scroll = remember {
         object : NestedScrollConnection {
@@ -401,8 +366,45 @@ internal fun HomeV2(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item(key = "folders", contentType = "folders", span = { GridItemSpan(maxLineSpan) }) {
-                    Folders(folders, counts, chosen, dark, fg, muted, folderWidth, grid, { onChosen(it) }, onNewFolder)
+                // Folded, the folders are one item: the heading, two and a bit rows,
+                // the fade and Show more, which is what the collapsed screen shows.
+                // Open, every row is its own item, so the list recycles them exactly
+                // like note cards instead of keeping one ten-row-tall block that has
+                // to be measured and drawn whole on every frame of a swipe.
+                val folderSide = ((folderWidth - 30.dp) / 4).coerceAtLeast(1.dp)
+                if (!foldersOpen) {
+                    item(key = "folders", contentType = "folders", span = { GridItemSpan(maxLineSpan) }) {
+                        FoldersBlock(
+                            folders, counts, chosen, dark, fg, muted, folderWidth,
+                            { onChosen(it) }, onNewFolder
+                        ) { foldersOpen = true }
+                    }
+                } else {
+                    item(key = "folders0", contentType = "folderRow", span = { GridItemSpan(maxLineSpan) }) {
+                        // the heading and the first row share one item so the gap
+                        // between them stays the nothing it is today
+                        Column(Modifier.fillMaxWidth()) {
+                            FolderHeading(fg, onNewFolder)
+                            folderRows.firstOrNull()?.let {
+                                FolderRow(it, counts, chosen, dark, fg, muted, folderSide) { f -> onChosen(f) }
+                            }
+                        }
+                    }
+                    itemsIndexed(
+                        items = folderRows.drop(1),
+                        key = { i, _ -> "frow${i + 1}" },
+                        contentType = { _, _ -> "folderRow" },
+                        span = { _, _ -> GridItemSpan(maxLineSpan) }
+                    ) { _, row ->
+                        // the list puts 8dp between items and the rows sat 10dp
+                        // apart, so 2dp here makes the same 10dp again
+                        Box(Modifier.padding(top = 2.dp)) {
+                            FolderRow(row, counts, chosen, dark, fg, muted, folderSide) { f -> onChosen(f) }
+                        }
+                    }
+                    item(key = "foldersLess", contentType = "folderRow", span = { GridItemSpan(maxLineSpan) }) {
+                        ShowMoreButton("Show less") { foldersOpen = false }
+                    }
                 }
                 item(key = "notesbar", contentType = "notesbar", span = { GridItemSpan(maxLineSpan) }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
