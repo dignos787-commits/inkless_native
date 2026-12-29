@@ -168,7 +168,8 @@ private fun Folders(
     val more = folders.size > 8
     // the width comes from the page, so every height below is known before this block
     // is measured: no subcomposition inside the list item, no second measure pass
-    val rowH = ((width - 30.dp) / 4).coerceAtLeast(1.dp) + 44.dp
+    val side = ((width - 30.dp) / 4).coerceAtLeast(1.dp)
+    val rowH = side + 44.dp
     val rows = folders.chunked(4)
     val full = rowH * rows.size + 10.dp * (rows.size - 1).coerceAtLeast(0)
     val height by animateDpAsState(
@@ -209,7 +210,7 @@ private fun Folders(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         for (f in row) {
                             Box(Modifier.weight(1f).graphicsLayer { alpha = if (chosen == 0L || chosen == f.id) 1f else 0.4f }) {
-                                FolderTile(f, counts[f.id] ?: 0, dark, fg, muted) {
+                                FolderTile(f, counts[f.id] ?: 0, dark, fg, muted, side) {
                                     onPick(if (chosen == f.id) 0L else f.id)
                                 }
                             }
