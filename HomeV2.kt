@@ -43,15 +43,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private var navHidden by mutableStateOf(false)
 private var introDone = false
-private val DATE = SimpleDateFormat("MMM d, h:mm a", Locale.ENGLISH)
 private val Blue = Color(0xFF0A84FF)
 private val SORTS = listOf("Last edited", "Date created", "Title A to Z", "Colour")
 private val VIEWS = listOf("Grid view", "Title view", "Preview view")
@@ -89,6 +85,9 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
     val layout = remember(muted) {
         measurer.measure(AnnotatedString(hint), TextStyle(color = muted, fontSize = 16.sp))
     }
+    // where each character sits, worked out once: asking for it on every frame of
+    // the intro was doing this lookup again for every letter
+    val boxes = remember(layout) { List(hint.length) { layout.getBoundingBox(it) } }
 
     Row(
         Modifier
@@ -135,7 +134,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
                                 val t = ((p - i * 0.035f) / 0.3f).coerceIn(0f, 1f)
                                 if (t > 0f) {
                                     val e = FastOutSlowInEasing.transform(t)
-                                    val box = layout.getBoundingBox(i)
+                                    val box = boxes[i]
                                     clipRect(left = box.left, right = box.right) {
                                         drawText(layout, topLeft = Offset(0f, top + (1f - e) * 10.dp.toPx()), alpha = e)
                                     }
@@ -247,11 +246,10 @@ private fun IconMenu(label: String, icon: String, items: List<String>, selected:
 }
 
 @Composable
-private fun NoteTile(n: Note, view: Int, dark: Boolean, fg: Color, onOpen: () -> Unit) {
-    val bg = if (n.color in 1..6) {
-        if (dark) PaletteDark[n.color - 1] else PaletteLight[n.color - 1]
+private fun NoteTile(c: Card, view: Int, dark: Boolean, fg: Color, onOpen: () -> Unit) {
+    val bg = if (c.note.color in 1..6) {
+        if (dark) PaletteDark[c.note.color - 1] else PaletteLight[c.note.color - 1]
     } else if (dark) Color(0xFF1C1D22) else Color.White
-    val date = remember(n.updated) { DATE.format(Date(n.updated)) }
     val box = if (view == 0) Modifier.aspectRatio(1f) else Modifier
     Column(
         Modifier.fillMaxWidth().then(box).clip(RoundedCornerShape(22.dp)).background(bg)
@@ -260,23 +258,24 @@ private fun NoteTile(n: Note, view: Int, dark: Boolean, fg: Color, onOpen: () ->
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Text(
-            n.title.ifBlank { "Untitled" }, color = fg, fontWeight = FontWeight.SemiBold,
+            c.title, color = fg, fontWeight = FontWeight.SemiBold,
             fontSize = if (view == 0) 13.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
-        if (view != 1 && n.body.isNotBlank()) {
+        if (view != 1 && c.preview.isNotBlank()) {
             Text(
-                n.body, color = fg.copy(alpha = 0.8f), fontSize = if (view == 0) 11.sp else 13.sp,
+                c.preview, color = fg.copy(alpha = 0.8f), fontSize = if (view == 0) 11.sp else 13.sp,
                 lineHeight = if (view == 0) 15.sp else 19.sp,
                 maxLines = if (view == 0) 4 else 3, overflow = TextOverflow.Ellipsis
             )
         }
-        if (view != 0) Text(date, color = fg.copy(alpha = 0.6f), fontSize = 11.sp)
+        if (view != 0) Text(c.date, color = fg.copy(alpha = 0.6f), fontSize = 11.sp)
     }
 }
 
 @Composable
 internal fun HomeV2(
-    notes: List<Note>,
+    notes: List<Card>,
+    state: LazyGridState,
     total: Int,
     folders: List<Folder>,
     counts: Map<Long, Int>,
@@ -310,7 +309,7 @@ internal fun HomeV2(
     }
 
     // the next page is asked for only when the end of the loaded notes comes into view
-    val grid = rememberLazyGridState()
+    val grid = state
     val atEnd by remember {
         derivedStateOf {
             val info = grid.layoutInfo
@@ -321,8 +320,6 @@ internal fun HomeV2(
     LaunchedEffect(atEnd, notes.size, total) {
         if (atEnd) onLoadMore()
     }
-    // a new search, sort or folder starts at the top of the list
-    LaunchedEffect(query, chosen, sort) { grid.scrollToItem(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
@@ -355,7 +352,7 @@ internal fun HomeV2(
                     Text("No notes here. Tap + to write one.", color = muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 24.dp))
                 }
             }
-            items(notes, key = { it.id }) { n -> NoteTile(n, view, dark, fg) { onOpen(n) } }
+            items(notes, key = { it.note.id }) { c -> NoteTile(c, view, dark, fg) { onOpen(c.note) } }
             if (loadingMore) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
