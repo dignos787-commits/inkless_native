@@ -80,11 +80,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 
 
@@ -282,6 +284,17 @@ private fun abovePocketShape(): Shape = GenericShape { s, _ ->
     close()
 }
 
+// the folder icon sits a tenth of the tile height above the middle of the tile. The
+// offset is worked out while placing the icon, from the tile it is being placed in, so
+// the tile does not need a BoxWithConstraints (a subcomposition of its own) to know its
+// own size, and no extra layer is created for it either.
+private fun Modifier.iconOffset(): Modifier = this.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val x = (constraints.maxWidth - placeable.width) / 2
+    val y = (constraints.maxHeight - placeable.height) / 2 - (constraints.maxHeight * 0.10f).roundToInt()
+    layout(placeable.width, placeable.height) { placeable.place(x, y) }
+}
+
 @Composable
 internal fun FolderTile(
     f: Folder,
@@ -292,20 +305,21 @@ internal fun FolderTile(
     onClick: () -> Unit
 ) {
     val back = FolderLight[f.color % FolderLight.size]
-    val page = Color(0xFFF7F9FC)
     val pocketShapeV = remember { pocketShape() }
     val aboveShape = remember { abovePocketShape() }
     Column(
         Modifier.fillMaxWidth().clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        BoxWithConstraints(
+        // a plain Box, not BoxWithConstraints: a subcomposition per tile is what made a
+        // whole row of tiles cost a frame when the block came back into view. The icon
+        // still sits a tenth of the tile height above the middle, placed by iconOffset().
+        Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(24.dp))
         ) {
-            val th = maxHeight
             Canvas(Modifier.matchParentSize()) {
                 val w = size.width
                 val h = size.height
@@ -315,11 +329,7 @@ internal fun FolderTile(
                 )
             }
             Box(Modifier.matchParentSize().clip(aboveShape)) {
-                Text(
-                    f.emoji,
-                    fontSize = 34.sp,
-                    modifier = Modifier.align(Alignment.Center).offset(y = -th * 0.10f)
-                )
+                Text(f.emoji, fontSize = 34.sp, modifier = Modifier.iconOffset())
             }
             Canvas(Modifier.matchParentSize()) {
                 val w = size.width
@@ -331,11 +341,7 @@ internal fun FolderTile(
             }
             Box(Modifier.matchParentSize().clip(pocketShapeV)) {
                 Box(Modifier.matchParentSize().blur(3.dp).alpha(0.55f)) {
-                    Text(
-                        f.emoji,
-                        fontSize = 34.sp,
-                        modifier = Modifier.align(Alignment.Center).offset(y = -th * 0.10f)
-                    )
+                    Text(f.emoji, fontSize = 34.sp, modifier = Modifier.iconOffset())
                 }
             }
         }
