@@ -44,10 +44,32 @@ jobs:
           fi
           exit $code
 
-      - name: Copy the APK
-        run: cp ../inkless-build/outputs/apk/debug/Inkless-debug.apk .
+      - name: Build release APK (R8 minified, same key)
+        run: |
+          set +e
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee /tmp/release.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            echo ""
+            echo "############ THE REASON IS BELOW ############"
+            awk '/\* What went wrong/{f=1} f{print} f&&/\* Try:/{exit}' /tmp/release.log | head -40
+            echo "--- R8 warnings ---"
+            grep -E "Missing class|^Warning" /tmp/release.log | head -20
+            echo "--- compile errors ---"
+            grep -E "^(e: |error: )" /tmp/release.log | head -20
+            echo "############ END OF REASON ############"
+          fi
+          exit $code
+
+      - name: Copy the APKs
+        run: |
+          cp ../inkless-build/outputs/apk/debug/Inkless-debug.apk .
+          cp ../inkless-build/outputs/apk/release/Inkless-release.apk .
+          ls -l Inkless-debug.apk Inkless-release.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: inkless-native-${{ github.run_number }}
-          path: Inkless-debug.apk
+          path: |
+            Inkless-debug.apk
+            Inkless-release.apk
