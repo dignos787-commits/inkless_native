@@ -16,7 +16,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -321,8 +320,13 @@ internal fun HomeV2(
     val prefs = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
     var view by remember { mutableStateOf(prefs.getInt("view", 0)) }
     val surface = if (dark) Color(0xFF1C1D22) else Color.White
-    // the folders block: folded it is one item, open it is one item per row
-    var foldersOpen by rememberSaveable { mutableStateOf(false) }
+    // the folders block: folded it is one item, open it is one item per row. Whether it
+    // was left open is remembered, so the home page comes back the way it was left
+    var foldersOpen by remember { mutableStateOf(prefs.getBoolean("folders_open", false)) }
+    fun setFoldersOpen(open: Boolean) {
+        foldersOpen = open
+        prefs.edit().putBoolean("folders_open", open).apply()
+    }
     val folderRows = folders.chunked(4)
 
     val scroll = remember {
@@ -377,7 +381,7 @@ internal fun HomeV2(
                         FoldersBlock(
                             folders, counts, chosen, dark, fg, muted, folderWidth,
                             { onChosen(it) }, onNewFolder
-                        ) { foldersOpen = true }
+                        ) { setFoldersOpen(true) }
                     }
                 } else {
                     item(key = "folders0", contentType = "folderRow", span = { GridItemSpan(maxLineSpan) }) {
@@ -403,7 +407,7 @@ internal fun HomeV2(
                         }
                     }
                     item(key = "foldersLess", contentType = "folderRow", span = { GridItemSpan(maxLineSpan) }) {
-                        ShowMoreButton("Show less") { foldersOpen = false }
+                        ShowMoreButton("Show less") { setFoldersOpen(false) }
                     }
                 }
                 item(key = "notesbar", contentType = "notesbar", span = { GridItemSpan(maxLineSpan) }) {
