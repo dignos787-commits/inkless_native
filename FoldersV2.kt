@@ -16,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -248,7 +249,8 @@ internal fun FoldersV2(
     muted: Color,
     onOpenFolder: (Folder) -> Unit,
     onNewFolder: () -> Unit,
-    onOpenNote: (Note) -> Unit
+    onOpenNote: (Note) -> Unit,
+    play: Boolean
 ) {
     val context = LocalContext.current
     // which folder is inside which; saved separately so old data is not changed
@@ -294,6 +296,9 @@ internal fun FoldersV2(
 
     BackHandler(enabled = here != null) { current = t.parentOf(current) }
 
+    // the same cascade the home page uses, started when this page settles into view
+    val enter = rememberEntrance(play)
+
     val slide = remember(current) { Animatable(1f) }
     LaunchedEffect(current) { slide.animateTo(0f, tween(260)) }
 
@@ -323,14 +328,13 @@ internal fun FoldersV2(
         state = listState,
         modifier = Modifier.fillMaxSize().graphicsLayer {
             translationX = slide.value * 40.dp.toPx()
-            alpha = 1f - slide.value
         },
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 130.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (here == null) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.enter(enter, 0), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         // the same title style the home page uses, so both pages
                         // open with the same heading
@@ -341,9 +345,12 @@ internal fun FoldersV2(
                     AddButton(t) { adding = true }
                 }
             }
-            items(t.kids(0L), key = { it.id }) { f ->
+            itemsIndexed(t.kids(0L), key = { _, f -> f.id }) { i, f ->
                 Box(
-                    Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(18.dp))
+                    // three buckets, not one step per folder: the first three cards
+                    // start together, then the next three, then everything else
+                    Modifier.fillMaxWidth().enter(enter, 1 + i.coerceAtMost(2))
+                        .background(t.card, RoundedCornerShape(18.dp))
                         .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) { Node(t, f) }
             }
@@ -356,7 +363,8 @@ internal fun FoldersV2(
             val up = path.getOrNull(path.size - 2)
             item {
                 Row(
-                    Modifier.clip(RoundedCornerShape(12.dp)).clickable { current = up?.id ?: 0L }
+                    Modifier.enter(enter, 0)
+                        .clip(RoundedCornerShape(12.dp)).clickable { current = up?.id ?: 0L }
                         .padding(vertical = 10.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -366,7 +374,7 @@ internal fun FoldersV2(
                 }
             }
             item {
-                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.enter(enter, 1).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                     Text("Folders", color = muted, fontSize = 13.sp, modifier = Modifier.clickable { current = 0L }.padding(6.dp))
                     for (f in path) {
                         Text("›", color = muted, fontSize = 13.sp)
@@ -378,7 +386,7 @@ internal fun FoldersV2(
                 }
             }
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.enter(enter, 2), verticalAlignment = Alignment.CenterVertically) {
                     Tile(here, 44)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
@@ -400,9 +408,10 @@ internal fun FoldersV2(
                 item { Text("This folder is empty.", color = muted, fontSize = 14.sp) }
             }
             // only the notes on screen are drawn, one page at a time
-            items(items, key = { "n${it.id}" }) { n ->
+            itemsIndexed(items, key = { _, n -> "n${n.id}" }) { i, n ->
                 Box(
-                    Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(14.dp))
+                    Modifier.fillMaxWidth().enter(enter, 3)
+                        .background(t.card, RoundedCornerShape(14.dp))
                         .padding(horizontal = 10.dp)
                 ) { NoteRow(t, n) }
             }
