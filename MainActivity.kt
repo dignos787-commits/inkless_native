@@ -1,5 +1,6 @@
 package inkless.pilot
-// MAIN V5: reopening the app goes straight to the notes, with no spinner flash
+// MAIN V6: the tabs slide, the folders keep their state, and a cold start draws the
+// last home page from disk instead of a blank screen
 
 import android.content.Context
 import android.content.res.Configuration
@@ -7,9 +8,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,9 +39,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 // how many notes the home list holds at a time
 private const val PAGE = 60
@@ -79,6 +86,17 @@ internal val Emojis = listOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // read the page the last run left behind before anything is drawn: a few
+        // kilobytes, so the first frame already has notes on it instead of nothing
+        val cached = HomeCache.read(this)
+        if (cached != null) {
+            Warm.page = cached
+            Warm.fromDisk = true
+            // the folders are a short list in SharedPreferences already, so they are read
+            // here too and the folders row never draws empty first. Only done when there
+            // is a page to draw, so a first launch does nothing extra here.
+            Warm.folders = Store(this).loadFolders()
+        }
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val bar = if (dark) 0xFF0C0C0E.toInt() else 0xFFF6F8FA.toInt()
@@ -144,13 +162,113 @@ private class Snapshot(
 // What the home page looked like the last time it was drawn, held for the life of the
 // process. Closing and reopening the app keeps the process, so the first frame can draw
 // these notes straight away and nothing is blank while the database is read again.
-// It is replaced whenever the page is reloaded or a note is added, edited or deleted,
-// and it is simply empty after a cold start, where the notes really do have to be read.
+// It is replaced whenever the page is reloaded or a note is added, edited or deleted.
 private object Warm {
     @Volatile var page: Snapshot? = null
     @Volatile var folders: List<Folder>? = null
+    // true when page came from the disk cache and the database has not been read yet
+    @Volatile var fromDisk = false
 }
 
+// The same page, written to a small file so it survives the app being closed for a
+// while (the process dies, Warm goes with it). Only the cards on the first page and
+// the counts are kept: about twenty kilobytes, read once before the first frame and
+// written on a background thread whenever the page changes.
+private object HomeCache {
+    private const val PREFS = "inkless_cache"
+    private const val KEY = "home_v1"
+    private val writer = Executors.newSingleThreadExecutor()
+    @Volatile private var last: String? = null
+
+    fun read(context: Context): Snapshot? {
+        val raw = try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("cards") ?: JSONArray()
+            val list = ArrayList<Card>(arr.length())
+            for (i in 0 until arr.length()) {
+                val c = arr.getJSONObject(i)
+                val body = c.optString("body")
+                list.add(
+                    Card(
+                        // the body kept here is only the card's first characters, so a
+                        // note opened straight from the cache is read again in full
+                        note = Note(
+                            id = c.optLong("id"),
+                            title = c.optString("title"),
+                            body = body,
+                            color = c.optInt("color"),
+                            updated = c.optLong("updated")
+                        ),
+                        title = c.optString("shown"),
+                        preview = c.optString("preview"),
+                        date = c.optString("date")
+                    )
+                )
+            }
+            val counts = HashMap<Long, Int>()
+            o.optJSONObject("counts")?.let { co ->
+                for (k in co.keys()) {
+                    val id = k.toLongOrNull() ?: continue
+                    counts[id] = co.optInt(k)
+                }
+            }
+            last = raw
+            Snapshot(list, o.optInt("count"), o.optInt("all"), counts)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun save(context: Context, snap: Snapshot?) {
+        val app = context.applicationContext
+        if (snap == null) {
+            last = null
+            writer.execute {
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+            }
+            return
+        }
+        val raw = encode(snap)
+        // the page often comes back identical: nothing to write then
+        if (raw == last) return
+        last = raw
+        writer.execute {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, raw).apply()
+        }
+    }
+
+    private fun encode(s: Snapshot): String {
+        val cards = JSONArray()
+        for (c in s.cards) {
+            cards.put(
+                JSONObject()
+                    .put("id", c.note.id)
+                    .put("title", c.note.title)
+                    .put("body", c.note.body)
+                    .put("color", c.note.color)
+                    .put("updated", c.note.updated)
+                    .put("shown", c.title)
+                    .put("preview", c.preview)
+                    .put("date", c.date)
+            )
+        }
+        val counts = JSONObject()
+        for ((k, v) in s.counts) counts.put(k.toString(), v)
+        return JSONObject()
+            .put("cards", cards)
+            .put("count", s.count)
+            .put("all", s.all)
+            .put("counts", counts)
+            .toString()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InklessApp(store: Store) {
     val dark = isSystemInDarkTheme()
@@ -161,6 +279,9 @@ fun InklessApp(store: Store) {
     // what the last visit left behind, read once at the start of this one
     val warm = remember { Warm.page }
     val warmFolders = remember { Warm.folders }
+    // the list on screen came from the disk cache and has not been checked against the
+    // database yet: a note opened now is read in full first
+    var fromDisk by remember { mutableStateOf(Warm.fromDisk) }
 
     // only the notes in view are held in memory
     val notes = remember {
@@ -191,7 +312,39 @@ fun InklessApp(store: Store) {
     var editing by remember { mutableStateOf<Note?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var newFolderOpen by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf(0) }
+
+    // the four pages sit side by side and slide: the tab that is showing is the page
+    // the pager settled on, so the nav bar and the page can never disagree
+    val pager = rememberPagerState { 4 }
+    val tab = pager.currentPage
+    fun goTo(i: Int) {
+        if (i != pager.currentPage) scope.launch { pager.animateScrollToPage(i) }
+    }
+
+    // the page as it is drawn, kept for the next frame and for the next cold start
+    fun keepPage(snap: Snapshot?) {
+        Warm.page = snap
+        Warm.fromDisk = false
+        HomeCache.save(context, snap)
+    }
+
+    // opening a note whose card came from the cache: the cached card only holds the
+    // first characters of the body, so the whole note is read before the editor opens
+    fun openNote(n: Note) {
+        if (!fromDisk) {
+            editing = n
+            editorOpen = true
+            return
+        }
+        scope.launch {
+            val full = withContext(Dispatchers.IO) {
+                store.awaitWrites()
+                store.getNote(n.id)
+            } ?: n
+            editing = full
+            editorOpen = true
+        }
+    }
 
     val bg = if (dark) Color(0xFF0C0C0E) else Color(0xFFF6F8FA)
     val fg = if (dark) Color(0xFFECEEF2) else Color(0xFF1A1C1F)
@@ -255,8 +408,9 @@ fun InklessApp(store: Store) {
         // a filtered or searched list cannot stand in for the home page next time, so
         // only the unfiltered page is kept
         if (query.isEmpty() && chosen == 0L) {
-            Warm.page = Snapshot(page.cards, page.count, page.all, page.counts)
+            keepPage(Snapshot(page.cards, page.count, page.all, page.counts))
         }
+        fromDisk = false
     }
 
     // a new search, sort or folder starts at the top of the list (only when one of
@@ -273,11 +427,9 @@ fun InklessApp(store: Store) {
         counts = c.first
         allNotes = c.second
         // keep what the next open draws in step with the list on screen
-        Warm.page = if (query.isEmpty() && chosen == 0L) {
-            Snapshot(notes.toList(), total, allNotes, counts)
-        } else {
-            null
-        }
+        keepPage(
+            if (query.isEmpty() && chosen == 0L) Snapshot(notes.toList(), total, allNotes, counts) else null
+        )
     }
 
     fun loadMore() {
@@ -299,8 +451,17 @@ fun InklessApp(store: Store) {
         Box(Modifier.fillMaxSize().background(bg)) {
             if (loaded) {
             Scaffold(containerColor = bg) { pad ->
-                Column(Modifier.fillMaxSize().padding(pad)) {
-                    if (tab == 0) {
+                // the pages follow the finger: left goes to the next tab, right to the
+                // one before, and the ends simply do not move. A page scrolls its own
+                // list vertically, so a vertical drag is untouched, and anything inside
+                // a page that wants a horizontal drag (the folders breadcrumb) takes it
+                // before the pager sees it
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.fillMaxSize().padding(pad),
+                    userScrollEnabled = !editorOpen && !newFolderOpen
+                ) { page ->
+                    if (page == 0) {
                         HomeV2(
                             notes = notes,
                             state = grid,
@@ -319,9 +480,9 @@ fun InklessApp(store: Store) {
                             muted = muted,
                             onLoadMore = { loadMore() },
                             onNewFolder = { newFolderOpen = true },
-                            onOpen = { editing = it; editorOpen = true }
+                            onOpen = { openNote(it) }
                         )
-                    } else if (tab == 1) {
+                    } else if (page == 1) {
                         FoldersV2(
                             store = store,
                             folders = folders,
@@ -330,11 +491,11 @@ fun InklessApp(store: Store) {
                             dark = dark,
                             fg = fg,
                             muted = muted,
-                            onOpenFolder = { f -> query = f.name; tab = 0 },
+                            onOpenFolder = { f -> query = f.name; goTo(0) },
                             onNewFolder = { newFolderOpen = true },
-                            onOpenNote = { editing = it; editorOpen = true }
+                            onOpenNote = { openNote(it) }
                         )
-                    } else if (tab == 2) {
+                    } else if (page == 2) {
                         GraphPage(fg = fg, muted = muted)
                     } else {
                         MorePage(
@@ -351,7 +512,7 @@ fun InklessApp(store: Store) {
                             Warm.folders = restoredFolders.toList()
                             // a restore can change every note: draw the next open from
                             // what the reload below reads, not from what was on screen
-                            Warm.page = null
+                            keepPage(null)
                             reload += 1
                             dataKey += 1
                         }
@@ -359,7 +520,7 @@ fun InklessApp(store: Store) {
                 }
             }
 
-            BottomChrome(tab, { tab = it }, dark) { editing = null; editorOpen = true }
+            BottomChrome(tab, { i -> goTo(i) }, dark) { editing = null; editorOpen = true }
 
             } else if (slow) {
                 // only a load that is genuinely taking a while shows this
