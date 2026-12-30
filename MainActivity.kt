@@ -493,10 +493,7 @@ fun InklessApp(store: Store) {
                             muted = muted,
                             onLoadMore = { loadMore() },
                             onNewFolder = { newFolderOpen = true },
-                            onOpen = { openNote(it) },
-                            // the cascade plays when this page is the one settled on,
-                            // never while the pager is still moving under the finger
-                            play = pager.settledPage == 0
+                            onOpen = { openNote(it) }
                         )
                     } else if (page == 1) {
                         FoldersV2(
@@ -509,8 +506,7 @@ fun InklessApp(store: Store) {
                             muted = muted,
                             onOpenFolder = { f -> query = f.name; goTo(0) },
                             onNewFolder = { newFolderOpen = true },
-                            onOpenNote = { openNote(it) },
-                            play = pager.settledPage == 1
+                            onOpenNote = { openNote(it) }
                         )
                     } else if (page == 2) {
                         GraphPage(fg = fg, muted = muted)
