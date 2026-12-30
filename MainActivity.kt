@@ -509,7 +509,16 @@ fun InklessApp(store: Store) {
                             onOpenNote = { openNote(it) }
                         )
                     } else if (page == 2) {
-                        GraphPage(fg = fg, muted = muted)
+                        GraphV2(
+                            store = store,
+                            folders = folders,
+                            refreshKey = dataKey,
+                            dark = dark,
+                            fg = fg,
+                            muted = muted,
+                            onOpenNote = { openNote(it) },
+                            onOpenFolder = { f -> query = f.name; goTo(0) }
+                        )
                     } else {
                         MorePage(
                             noteCount = allNotes,
