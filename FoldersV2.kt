@@ -43,6 +43,10 @@ import kotlinx.coroutines.withContext
 // how many notes of one folder the folder page holds at a time
 private const val FOLDER_PAGE = 60
 
+// one folder line is this tall: smaller than the 48dp the page used to use, so a
+// screen holds more folders at once; the tile, the name and the count shrink with it
+private val ROW_H = 36.dp
+
 private var current by mutableStateOf(0L)
 private val opened = mutableStateMapOf<Long, Boolean>()
 
@@ -78,7 +82,7 @@ private fun Tile(f: Folder, size: Int) {
 
 @Composable
 private fun Chevron(tint: Color, modifier: Modifier = Modifier, left: Boolean = false) {
-    Canvas(modifier.size(14.dp)) {
+    Canvas(modifier.size(12.dp)) {
         val w = size.width
         val a = if (left) 0.7f else 0.3f
         val b = if (left) 0.3f else 0.7f
@@ -92,21 +96,21 @@ private fun FolderRow(t: Tree, f: Folder) {
     val hasInside = t.kids(f.id).isNotEmpty() || t.inside(f.id) > 0
     val open = opened[f.id] ?: true
     val turn by animateFloatAsState(if (open) 90f else 0f, tween(220))
-    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(ROW_H), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).fillMaxHeight().clickable { current = f.id },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Tile(f, 32)
-            Spacer(Modifier.width(10.dp))
+            Tile(f, 26)
+            Spacer(Modifier.width(8.dp))
             Text(
-                f.name, color = t.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                f.name, color = t.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Text("${t.count(f.id)}", color = t.muted, fontSize = 14.sp)
+            Text("${t.count(f.id)}", color = t.muted, fontSize = 12.sp)
         }
         Box(
-            Modifier.size(40.dp).clip(CircleShape)
+            Modifier.size(32.dp).clip(CircleShape)
                 .semantics { contentDescription = "Open or close ${f.name}" }
                 .clickable(enabled = hasInside) { opened[f.id] = !open },
             contentAlignment = Alignment.Center
@@ -117,10 +121,10 @@ private fun FolderRow(t: Tree, f: Folder) {
 @Composable
 private fun NoteRow(t: Tree, n: Note) {
     Row(
-        Modifier.fillMaxWidth().height(48.dp).clickable { t.onNote(n) }.padding(start = 4.dp),
+        Modifier.fillMaxWidth().height(ROW_H).clickable { t.onNote(n) }.padding(start = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Canvas(Modifier.size(18.dp, 22.dp)) {
+        Canvas(Modifier.size(16.dp, 20.dp)) {
             val w = size.width
             val h = size.height
             val page = Path().apply {
@@ -135,10 +139,10 @@ private fun NoteRow(t: Tree, n: Note) {
             drawLine(t.accent, Offset(w * 0.3f, h * 0.52f), Offset(w * 0.72f, h * 0.52f), w * 0.09f, StrokeCap.Round)
             drawLine(t.accent, Offset(w * 0.3f, h * 0.72f), Offset(w * 0.62f, h * 0.72f), w * 0.09f, StrokeCap.Round)
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             n.title.ifBlank { n.body.lineSequence().firstOrNull()?.ifBlank { null } ?: "Untitled" },
-            color = t.fg.copy(alpha = 0.85f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            color = t.fg.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -149,11 +153,11 @@ private fun Branch(t: Tree, last: Boolean, content: @Composable () -> Unit) {
     Box(
         Modifier.fillMaxWidth().drawBehind {
             val x = 10.dp.toPx()
-            val y = 24.dp.toPx()
+            val y = 18.dp.toPx()
             val w = 1.5.dp.toPx()
             drawLine(t.line, Offset(x, 0f), Offset(x, if (last) y else size.height), w)
             drawLine(t.line, Offset(x, y), Offset(x + 14.dp.toPx(), y), w)
-        }.padding(start = 28.dp)
+        }.padding(start = 24.dp)
     ) { content() }
 }
 
@@ -174,8 +178,8 @@ private fun Children(t: Tree, id: Long, showFiles: Boolean = true) {
         }
         if (inside > 3) {
             Branch(t, true) {
-                Box(Modifier.fillMaxWidth().height(48.dp).clickable { current = id }, contentAlignment = Alignment.CenterStart) {
-                    Text("+${inside - 3} more", color = t.accent, fontSize = 14.sp)
+                Box(Modifier.fillMaxWidth().height(ROW_H).clickable { current = id }, contentAlignment = Alignment.CenterStart) {
+                    Text("+${inside - 3} more", color = t.accent, fontSize = 13.sp)
                 }
             }
         }
@@ -195,11 +199,11 @@ private fun Node(t: Tree, f: Folder) {
 @Composable
 private fun AddButton(t: Tree, onClick: () -> Unit) {
     Box(
-        Modifier.size(42.dp).clip(CircleShape).background(t.card)
+        Modifier.size(36.dp).clip(CircleShape).background(t.card)
             .semantics { contentDescription = "New folder" }
             .clickable { onClick() },
         contentAlignment = Alignment.Center
-    ) { PlusIcon(t.accent, 16.dp) }
+    ) { PlusIcon(t.accent, 14.dp) }
 }
 
 @Composable
@@ -286,23 +290,25 @@ internal fun FoldersV2(
             alpha = 1f - slide.value
         },
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 130.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (here == null) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Folders", color = fg, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                        // the same title style the home page uses, so both pages
+                        // open with the same heading
+                        Text("Folders", color = fg, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                         val inside = folders.sumOf { counts[it.id] ?: 0 }
-                        Text("${folders.size} folders · $inside notes", color = muted, fontSize = 13.sp)
+                        Text("${folders.size} folders · $inside notes", color = muted, fontSize = 12.sp)
                     }
                     AddButton(t) { adding = true }
                 }
             }
             items(t.kids(0L), key = { it.id }) { f ->
                 Box(
-                    Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(22.dp))
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                    Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(18.dp))
+                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) { Node(t, f) }
             }
             if (folders.isEmpty()) {
@@ -337,11 +343,11 @@ internal fun FoldersV2(
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Tile(here, 52)
-                    Spacer(Modifier.width(12.dp))
+                    Tile(here, 44)
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(here.name, color = fg, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        Text("${t.count(here.id)} notes", color = muted, fontSize = 13.sp)
+                        Text(here.name, color = fg, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("${t.count(here.id)} notes", color = muted, fontSize = 12.sp)
                     }
                     AddButton(t) { adding = true }
                 }
@@ -349,8 +355,8 @@ internal fun FoldersV2(
             if (t.kids(here.id).isNotEmpty()) {
                 item {
                     Box(
-                        Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(22.dp))
-                            .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                        Modifier.fillMaxWidth().background(t.card, RoundedCornerShape(18.dp))
+                            .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                     ) { Children(t, here.id, showFiles = false) }
                 }
             }
