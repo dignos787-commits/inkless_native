@@ -509,7 +509,8 @@ fun InklessApp(store: Store) {
                             muted = muted,
                             onOpenFolder = { f -> query = f.name; goTo(0) },
                             onNewFolder = { newFolderOpen = true },
-                            onOpenNote = { openNote(it) }
+                            onOpenNote = { openNote(it) },
+                            play = pager.settledPage == 1
                         )
                     } else if (page == 2) {
                         GraphPage(fg = fg, muted = muted)
