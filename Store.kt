@@ -27,6 +27,16 @@ data class Folder(
     val emoji: String
 )
 
+// what the graph draws, and nothing more: no body, so a hundred thousand of these
+// fit in memory where a hundred thousand notes would not
+data class GraphNote(
+    val id: Long,
+    val title: String,
+    val color: Int,
+    val pinned: Boolean,
+    val folderId: Long
+)
+
 // how the home list is ordered
 internal const val SORT_UPDATED = 0
 internal const val SORT_CREATED = 1
@@ -145,6 +155,38 @@ class Store(context: Context) {
             if (c.moveToFirst()) row(c) else null
         }
     }
+
+    // Every note, for the graph: five columns, no bodies. The graph draws a dot and a
+    // title for each note and never shows the text, so reading the text of a hundred
+    // thousand notes would cost tens of megabytes to draw nothing.
+    fun graphNotes(): List<GraphNote> = synchronized(lock) {
+        ensureReady()
+        val out = ArrayList<GraphNote>()
+        db().readableDatabase.rawQuery(
+            "SELECT id,title,color,pinned,folderId FROM notes", emptyArray()
+        ).use { c ->
+            while (c.moveToNext()) out.add(graphRow(c))
+        }
+        out
+    }
+
+    // one folder's notes, for the graph's folder view, again without their bodies
+    fun graphNotesInFolder(folderId: Long, limit: Int): List<GraphNote> = synchronized(lock) {
+        ensureReady()
+        val out = ArrayList<GraphNote>(if (limit < 512) limit else 512)
+        db().readableDatabase.rawQuery(
+            "SELECT id,title,color,pinned,folderId FROM notes WHERE folderId=? " +
+                "ORDER BY pinned DESC, updated DESC LIMIT $limit",
+            arrayOf(folderId.toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(graphRow(c))
+        }
+        out
+    }
+
+    private fun graphRow(c: Cursor) = GraphNote(
+        c.getLong(0), c.getString(1) ?: "", c.getInt(2), c.getInt(3) == 1, c.getLong(4)
+    )
 
     // every note, for the backup file only
     fun allNotes(): List<Note> = synchronized(lock) {
