@@ -48,51 +48,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private var navHidden by mutableStateOf(false)
+private var introDone = false
 private val Blue = Color(0xFF0A84FF)
-
-// ---- the entrance: one short cascade, drawn with layer transforms only ----
-// The progress is read inside graphicsLayer, so a frame updates the render node and
-// nothing else: no recomposition, no re-layout, no allocation. There are four steps,
-// so however many items a page holds there are at most four values per frame.
-private const val ENTER_MS = 220
-private const val STEP_MS = 28
-private const val STEPS = 4
-private const val RISE = 14f // dp
-
-@Composable
-internal fun rememberEntrance(play: Boolean): State<Float> {
-    val p = remember { Animatable(if (play) 0f else 1f) }
-    LaunchedEffect(play) {
-        if (play) {
-            p.snapTo(0f)
-            p.animateTo(1f, tween(ENTER_MS, easing = LinearOutSlowInEasing))
-        } else {
-            p.snapTo(1f)
-        }
-    }
-    return p.asState()
-}
-
-// how far along item number `step` is, 0 before it starts and 1 when it is done
-private fun stage(v: Float, step: Int): Float {
-    val d = step * STEP_MS.toFloat() / ENTER_MS
-    val span = 1f - (STEPS - 1) * STEP_MS.toFloat() / ENTER_MS
-    val t = ((v - d) / span).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
-
-// fade and rise together, for the small pieces
-internal fun Modifier.enter(p: State<Float>, step: Int): Modifier = graphicsLayer {
-    val e = stage(p.value, step)
-    alpha = e
-    translationY = (1f - e) * RISE * density
-}
-
-// the rise on its own, for the note grid: an alpha over a full screen list makes the
-// GPU keep a copy of the list to blend, a translation does not
-internal fun Modifier.rise(p: State<Float>, step: Int): Modifier = graphicsLayer {
-    translationY = (1f - stage(p.value, step)) * RISE * density
-}
 private val SORTS = listOf("Last edited", "Date created", "Title A to Z", "Colour")
 // the height of the "Folders" heading above the tiles: the row window is worked out
 // from where the block sits in the list, so this has to be a known height
@@ -118,23 +75,45 @@ private fun Line(d: String, tint: Color, size: Int = 20, width: Float = 2f) {
     }
 }
 
+@OptIn(ExperimentalTextApi::class)
 @Composable
-private fun SearchBar(
-    query: String,
-    onQuery: (String) -> Unit,
-    fg: Color,
-    muted: Color,
-    surface: Color,
-    p: State<Float>
-) {
+private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted: Color, surface: Color) {
+    val intro = remember { Animatable(if (introDone) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (!introDone) delay(350) // let the app finish opening first
+        intro.animateTo(1f, tween(1300, easing = LinearEasing))
+        introDone = true
+    }
+    val hint = "Search Inkless"
+    val measurer = rememberTextMeasurer()
+    val layout = remember(muted) {
+        measurer.measure(AnnotatedString(hint), TextStyle(color = muted, fontSize = 16.sp))
+    }
+    // where each character sits, worked out once: asking for it on every frame of
+    // the intro was doing this lookup again for every letter
+    val boxes = remember(layout) { List(hint.length) { layout.getBoundingBox(it) } }
+
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .height(52.dp)
-            .enter(p, 1)
             .clip(RoundedCornerShape(26.dp))
             .background(surface)
+            .drawWithContent {
+                drawContent()
+                val p = intro.value
+                if (p > 0.4f && p < 1f) {
+                    val w = 80.dp.toPx()
+                    val x = -w + (size.width + w) * (p - 0.4f) / 0.6f
+                    drawRect(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, Blue.copy(alpha = 0.22f), Color.Transparent),
+                            startX = x, endX = x + w
+                        )
+                    )
+                }
+            }
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -148,9 +127,26 @@ private fun SearchBar(
             cursorBrush = SolidColor(Blue),
             modifier = Modifier.weight(1f),
             decorationBox = { field ->
-                // the hint used to be drawn letter by letter over 1.3 seconds; that
-                // redrew the whole bar every frame. It rides the entrance now.
-                if (query.isEmpty()) Text("Search Inkless", color = muted, fontSize = 16.sp)
+                if (query.isEmpty()) {
+                    Canvas(Modifier.fillMaxWidth().height(24.dp)) {
+                        val top = (size.height - layout.size.height) / 2f
+                        val p = intro.value
+                        if (p >= 1f) {
+                            drawText(layout, topLeft = Offset(0f, top))
+                        } else {
+                            for (i in hint.indices) {
+                                val t = ((p - i * 0.035f) / 0.3f).coerceIn(0f, 1f)
+                                if (t > 0f) {
+                                    val e = FastOutSlowInEasing.transform(t)
+                                    val box = boxes[i]
+                                    clipRect(left = box.left, right = box.right) {
+                                        drawText(layout, topLeft = Offset(0f, top + (1f - e) * 10.dp.toPx()), alpha = e)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 field()
             }
         )
@@ -318,8 +314,7 @@ internal fun HomeV2(
     muted: Color,
     onLoadMore: () -> Unit,
     onNewFolder: () -> Unit,
-    onOpen: (Note) -> Unit,
-    play: Boolean
+    onOpen: (Note) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
@@ -346,8 +341,6 @@ internal fun HomeV2(
 
     // the next page is asked for only when the end of the loaded notes comes into view
     val grid = state
-    // one animation for the whole page, started when this page settles into view
-    val enter = rememberEntrance(play)
     val atEnd by remember {
         derivedStateOf {
             val info = grid.layoutInfo
@@ -362,9 +355,9 @@ internal fun HomeV2(
     Column(Modifier.fillMaxSize()) {
         Text(
             "Home", color = fg, fontSize = 23.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, top = 14.dp).enter(enter, 0)
+            modifier = Modifier.padding(start = 16.dp, top = 14.dp)
         )
-        SearchBar(query, onQuery, fg, muted, surface, enter)
+        SearchBar(query, onQuery, fg, muted, surface)
         // the width is measured here once, not inside the list: the folder block needs it
         // to work out its own height before it is composed
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -372,7 +365,7 @@ internal fun HomeV2(
             LazyVerticalGrid(
                 state = grid,
                 columns = GridCells.Fixed(if (view == 0) 3 else 1),
-                modifier = Modifier.fillMaxSize().nestedScroll(scroll).rise(enter, 3),
+                modifier = Modifier.fillMaxSize().nestedScroll(scroll),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -385,18 +378,16 @@ internal fun HomeV2(
                 val folderSide = ((folderWidth - 30.dp) / 4).coerceAtLeast(1.dp)
                 if (!foldersOpen) {
                     item(key = "folders", contentType = "folders", span = { GridItemSpan(maxLineSpan) }) {
-                        Box(Modifier.enter(enter, 2)) {
-                            FoldersBlock(
-                                folders, counts, chosen, dark, fg, muted, folderWidth,
-                                { onChosen(it) }, onNewFolder
-                            ) { setFoldersOpen(true) }
-                        }
+                        FoldersBlock(
+                            folders, counts, chosen, dark, fg, muted, folderWidth,
+                            { onChosen(it) }, onNewFolder
+                        ) { setFoldersOpen(true) }
                     }
                 } else {
                     item(key = "folders0", contentType = "folderRow", span = { GridItemSpan(maxLineSpan) }) {
                         // the heading and the first row share one item so the gap
                         // between them stays the nothing it is today
-                        Column(Modifier.fillMaxWidth().enter(enter, 2)) {
+                        Column(Modifier.fillMaxWidth()) {
                             FolderHeading(fg, onNewFolder)
                             folderRows.firstOrNull()?.let {
                                 FolderRow(it, counts, chosen, dark, fg, muted, folderSide) { f -> onChosen(f) }
@@ -411,16 +402,16 @@ internal fun HomeV2(
                     ) { _, row ->
                         // the list puts 8dp between items and the rows sat 10dp
                         // apart, so 2dp here makes the same 10dp again
-                        Box(Modifier.padding(top = 2.dp).enter(enter, 2)) {
+                        Box(Modifier.padding(top = 2.dp)) {
                             FolderRow(row, counts, chosen, dark, fg, muted, folderSide) { f -> onChosen(f) }
                         }
                     }
                     item(key = "foldersLess", contentType = "folderRow", span = { GridItemSpan(maxLineSpan) }) {
-                        Box(Modifier.enter(enter, 2)) { ShowMoreButton("Show less") { setFoldersOpen(false) } }
+                        ShowMoreButton("Show less") { setFoldersOpen(false) }
                     }
                 }
                 item(key = "notesbar", contentType = "notesbar", span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.enter(enter, 3), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Notes", color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         IconMenu("Sort notes", I_SORT, SORTS, sort, surface) { onSort(it) }
                         IconMenu("Change view", I_VIEWS[view], VIEWS, view, surface) {
