@@ -50,6 +50,36 @@ private val ROW_H = 36.dp
 private var current by mutableStateOf(0L)
 private val opened = mutableStateMapOf<Long, Boolean>()
 
+// Which folders were left open is kept with the rest of the UI state, in the same small
+// file the home page uses. Only the closed ones are written: a folder is open by
+// default, so a fresh install and a folder that was never touched cost nothing.
+private const val VIEW_PREFS = "inkless_ui"
+private const val CLOSED = "folders_closed"
+private var openedLoaded = false
+
+private fun viewPrefs(context: Context) =
+    context.getSharedPreferences(VIEW_PREFS, Context.MODE_PRIVATE)
+
+private fun loadOpened(context: Context) {
+    if (openedLoaded) return
+    openedLoaded = true
+    val ids = try {
+        viewPrefs(context).getStringSet(CLOSED, null)
+    } catch (e: Exception) {
+        null
+    } ?: return
+    for (raw in ids) {
+        val id = raw.toLongOrNull() ?: continue
+        if (opened[id] == null) opened[id] = false
+    }
+}
+
+private fun saveOpened(context: Context) {
+    val closed = HashSet<String>(4)
+    for ((id, open) in opened) if (!open) closed.add(id.toString())
+    viewPrefs(context).edit().putStringSet(CLOSED, closed).apply()
+}
+
 private class Tree(
     val folders: List<Folder>,
     val counts: Map<Long, Int>,
@@ -58,7 +88,8 @@ private class Tree(
     val dark: Boolean,
     val fg: Color,
     val muted: Color,
-    val onNote: (Note) -> Unit
+    val onNote: (Note) -> Unit,
+    val onToggle: () -> Unit
 ) {
     val card = if (dark) Color(0xFF1C1D22) else Color.White
     val accent = if (dark) Color(0xFF4DA3FF) else Color(0xFF0066CC)
@@ -112,7 +143,7 @@ private fun FolderRow(t: Tree, f: Folder) {
         Box(
             Modifier.size(32.dp).clip(CircleShape)
                 .semantics { contentDescription = "Open or close ${f.name}" }
-                .clickable(enabled = hasInside) { opened[f.id] = !open },
+                .clickable(enabled = hasInside) { opened[f.id] = !open; t.onToggle() },
             contentAlignment = Alignment.Center
         ) { if (hasInside) Chevron(t.muted, Modifier.rotate(turn)) }
     }
@@ -231,6 +262,9 @@ internal fun FoldersV2(
         }
     }
     var adding by remember { mutableStateOf(false) }
+    // the tree's open and closed folders are read before the first row is drawn, so the
+    // page never flashes every folder open and then folds them
+    remember { loadOpened(context) }
 
     // three notes per folder for the tree, never the whole table
     var preview by remember { mutableStateOf<Map<Long, List<Note>>>(emptyMap()) }
@@ -238,7 +272,9 @@ internal fun FoldersV2(
         preview = withContext(Dispatchers.IO) { store.previews(3) }
     }
 
-    val t = Tree(folders, counts, preview, parents, dark, fg, muted, onOpenNote)
+    val t = Tree(folders, counts, preview, parents, dark, fg, muted, onOpenNote) {
+        saveOpened(context)
+    }
     val here = folders.firstOrNull { it.id == current }
 
     // the notes of the folder that is open, one page at a time
@@ -389,6 +425,7 @@ internal fun FoldersV2(
                     parents[id] = inside
                     prefs.edit().putLong(id.toString(), inside).apply()
                     opened[inside] = true
+                    saveOpened(context)
                 }
                 adding = false
             }
