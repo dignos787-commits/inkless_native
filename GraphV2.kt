@@ -14,7 +14,12 @@ package inkless.pilot
 //      size into a handful of buckets, and each bucket is a single draw call. A frame
 //      over a hundred thousand notes allocates nothing: the buffers are held across
 //      frames and refilled in place.
-//   3. Names arrive with zoom. Far out, a dot is a dot and no string is touched. As
+//   3. The far view is thinned, not capped. When the whole vault is on the page the
+//      dots would touch, so only an even sample of them is drawn - about fourteen
+//      thousand at fit zoom - and every doubling of the zoom brings four times as
+//      many back, until at a comfortable zoom every note is drawn. A vault of a few
+//      thousand notes is never thinned at all.
+//   4. Names arrive with zoom. Far out, a dot is a dot and no string is touched. As
 //      the dots grow, folder names fade in first (they are the landmarks), then note
 //      titles. Nothing is measured, nothing is laid out, and nothing off screen is
 //      looked at.
@@ -47,7 +52,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -70,6 +74,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -100,9 +105,27 @@ private const val FOCUS_SPOKES = 240
 // for the graphs he has been testing, and it is only a few million distance checks.
 private const val FORCE_MAX_NODES = 600
 
-// A dot is never drawn smaller than this on screen. Without it the far view of a large
-// vault is a blank page, because a four-pixel dot at a tenth of a zoom is nothing.
-private const val MIN_DOT_PX = 1.7f
+// Dots are dust when the whole vault is on the page and grow with the zoom. A hundred
+// thousand dots share a phone screen at fit zoom, which leaves about two pixels between
+// neighbours: a 1.7 px dot filled those two pixels and the vault came out as one white
+// smear. One pixel leaves the gap that makes the picture a web of dots instead.
+private const val MIN_DOT_PX = 0.95f
+// and the other end: a deep zoom must not turn the page into a field of balloons
+private const val MAX_DOT_PX = 24f
+// how fast a dot grows with the zoom: its graph radius times the zoom times this
+private const val DOT_SCALE = 1f
+// a folder square is the landmark of its cluster, so it keeps a floor of its own and
+// never thins away to nothing beside the dust it sits in
+private const val FOLDER_MIN_PX = 3.2f
+
+// Link lines. At the far view forty thousand one-pixel lines painted over each other
+// were the other half of the smear, so they are held back to a faint web at fit zoom
+// and come up to full strength only as the dots separate. LINE_ALPHA at 0f draws no
+// lines at all.
+private const val LINE_ALPHA = 0.14f
+private const val LINE_FLOOR = 0.35f
+private const val LINE_K_FULL = 0.60f
+private const val LINE_W_PX = 0.7f
 
 // Names. Folders are the landmarks, so they arrive first; a note's name appears only
 // once its dot is big enough to own a name, and fades in over a short range of zoom.
@@ -113,7 +136,11 @@ private const val LABEL_MAX = 420
 private const val LABEL_SIZE = 11.5f
 
 // graph units: how much room one note is given inside its folder's disc
-private const val CLUSTER_SPACING = 11f
+private const val CLUSTER_SPACING = 13.5f
+// how far apart the folder discs sit, as a multiple of their mean radius. Below one the
+// discs merge into one field with no landmarks in it; this leaves a gap between them, so
+// the far view reads as knots of notes with air around them instead of a uniform smear.
+private const val CLUSTER_STEP = 1.0f
 private const val GOLDEN = 2.3999632f
 
 private const val MODE_FOLDERS = 0
@@ -201,8 +228,10 @@ private class Scene(
     // the lines in graph space, built once after the layout: a frame draws them with a
     // single call and builds no array of its own
     var epts: FloatArray = FloatArray(0)
-    // the folder squares, one path per colour, also in graph space
-    var folderPaths: Array<Path?> = arrayOfNulls(FolderLight.size)
+    // the size of the picture in graph units, worked out once: the drawing uses it
+    // to decide how much of the vault to draw at the current zoom
+    var spanX: Float = -1f
+    var spanY: Float = -1f
 }
 
 // everything the page reads once: every note (without its body), the folders, the links
@@ -603,7 +632,7 @@ private fun layoutDots(scene: Scene, stretch: Float = 1f) {
 // one pass over the dots, and the whole picture is placed: no pair of dots is ever
 // compared with another, so this costs the same for ten notes as for a hundred
 // thousand, give or take the trigonometry.
-private fun layoutClustered(scene: Scene, stretch: Float = 1f) {
+private fun layoutClustered(scene: Scene, w: Float = 0f, h: Float = 0f, stretch: Float = 1f) {
     val nodes = scene.nodes
     val n = nodes.size
     if (n == 0) return
@@ -636,7 +665,7 @@ private fun layoutClustered(scene: Scene, stretch: Float = 1f) {
         sum += radius[c]
     }
     val mean = if (keys.size > 0) sum / keys.size else 0f
-    val step = 0.85f * max(mean, 1f)
+    val step = CLUSTER_STEP * max(mean, 1f)
 
     // the discs on a spiral, biggest nearest the middle: the dense core and the
     // thinning edge are what makes the far view read as a vault rather than a grid
@@ -675,11 +704,35 @@ private fun layoutClustered(scene: Scene, stretch: Float = 1f) {
 
     // a two-note page and a hundred-thousand-note page both fill the screen when they
     // open, so the far view of a big vault is dense and the small one is not a speck.
-    // The room per note grows with the square root of the count: at a hundred thousand
-    // notes that is 12650 units across, which leaves a dot about half the gap to its
-    // neighbour, so zooming in separates the dots instead of landing in a solid mass.
+    // The room per note grows with the square root of the count, and then the cloud is
+    // stretched to the shape of the page (see fillStretch): together those two are what
+    // leave a gap between neighbours instead of a solid field of dots.
     val target = max(680f, 40f * sqrt(n.toFloat()))
-    normalise(scene, target, stretch)
+    val fill = if (w > 1f && h > 1f) fillStretch(scene, w, h) else 1f
+    normalise(scene, target, stretch * fill)
+}
+
+// The cloud is fitted to the page, so the page's own shape decides how much room each
+// note gets: a tall phone page holds the same dots spread over nearly twice the area a
+// square one would, and every extra pixel between two dots is a pixel of air. Off the
+// page, where there is no page shape to answer to, this is not used.
+private fun fillStretch(scene: Scene, w: Float, h: Float): Float {
+    val nodes = scene.nodes
+    if (nodes.isEmpty()) return 1f
+    var x0 = Float.MAX_VALUE
+    var x1 = -Float.MAX_VALUE
+    var y0 = Float.MAX_VALUE
+    var y1 = -Float.MAX_VALUE
+    for (p in nodes) {
+        x0 = min(x0, p.x)
+        x1 = max(x1, p.x)
+        y0 = min(y0, p.y)
+        y1 = max(y1, p.y)
+    }
+    val rawW = max(x1 - x0, 1f)
+    val rawH = max(y1 - y0, 1f)
+    val want = (h - 190f) / max(1f, w - 90f)
+    return (want * rawW / rawH).coerceIn(1f, 2f)
 }
 
 // one fixed size for every graph, so a two-note page and a four-hundred-note page both
@@ -863,27 +916,6 @@ private fun buildEdges(scene: Scene) {
     scene.epts = pts
 }
 
-private fun buildFolderPaths(scene: Scene) {
-    val paths = arrayOfNulls<Path>(FolderLight.size)
-    for (p in scene.nodes) {
-        if (!p.folder) continue
-        val side = p.r * 2f
-        val i = (p.ink - SLOT_FOLDER) % FolderLight.size
-        val path = paths[i] ?: Path().also { paths[i] = it }
-        path.addRoundRect(
-            RoundRect(
-                left = p.x - side / 2f,
-                top = p.y - side / 2f,
-                right = p.x + side / 2f,
-                bottom = p.y + side / 2f,
-                radiusX = side * 0.3f,
-                radiusY = side * 0.3f
-            )
-        )
-    }
-    scene.folderPaths = paths
-}
-
 // ------------------------------------------------------------------ what you see
 
 // pan and zoom: only these three numbers change while a finger moves, so the drawing
@@ -976,6 +1008,38 @@ private class GPaint {
     val boxB = FloatArray(LABEL_MAX)
 }
 
+// How much of the vault is drawn at the current zoom. At fit zoom the whole vault is
+// thinned to about this many dots, so the picture reads as a field of separate points
+// instead of a smear; every time the zoom doubles, four times as many are drawn, and at
+// a comfortable zoom every note is on the page. A vault of a few thousand notes is never
+// thinned at all.
+private const val LOD_FAR_DOTS = 14000f
+private const val LOD_MAX_STRIDE = 32
+
+// the stride over the note list for this zoom: 1 when every dot can be drawn, larger
+// when the picture would be too dense to read. It walks the list by index, so the sample
+// is even and the same picture every frame - nothing shuffles when a finger moves.
+private fun lodStride(scene: Scene, k: Float, w: Float, h: Float): Int {
+    val n = scene.noteCount
+    if (n <= LOD_FAR_DOTS.toInt()) return 1
+    val spanXg = scene.spanX
+    val spanYg = scene.spanY
+    if (spanXg <= 0f || spanYg <= 0f) return 1
+    // the zoom at which the whole picture fits the page
+    val kFit = min((w - 90f) / spanXg, (h - 190f) / spanYg).coerceIn(0.0001f, 1.6f)
+    val f = (k / kFit).coerceAtLeast(1f)
+    val target = LOD_FAR_DOTS * f * f
+    if (target >= n.toFloat()) return 1
+    val s = ceil(n / target).toInt()
+    return s.coerceIn(1, LOD_MAX_STRIDE)
+}
+
+// whether this note is one of the drawn ones at this stride. A plain "every nth" walk
+// would carve visible arms out of a sunflower layout, so the choice is scrambled by a
+// cheap hash of the index: even cover, no pattern, and the same every frame.
+private fun lodKeep(i: Int, stride: Int): Boolean =
+    stride <= 1 || ((i.toLong() * 2654435761L) ushr 9) % stride.toLong() == 0L
+
 private fun DrawScope.drawDotsGraph(
     scene: Scene,
     view: GView,
@@ -994,11 +1058,33 @@ private fun DrawScope.drawDotsGraph(
     val canvas = drawContext.canvas.nativeCanvas
     val margin = 40f
 
+    // the size of the picture, once, then the stride this zoom calls for
+    if (scene.spanX < 0f) {
+        var loX = Float.MAX_VALUE
+        var hiX = -Float.MAX_VALUE
+        var loY = Float.MAX_VALUE
+        var hiY = -Float.MAX_VALUE
+        for (p in scene.nodes) {
+            if (p.x < loX) loX = p.x
+            if (p.x > hiX) hiX = p.x
+            if (p.y < loY) loY = p.y
+            if (p.y > hiY) hiY = p.y
+        }
+        scene.spanX = max(hiX - loX, 40f)
+        scene.spanY = max(hiY - loY, 40f)
+    }
+    val stride = lodStride(scene, k, w, h)
+    val lineDim = if (stride <= 1) 1f else 1f / sqrt(stride.toFloat())
+
     // the lines: one call for the whole vault, in graph space, so the frame does not
-    // build a second array for them
-    if (!quiet && scene.epts.isNotEmpty()) {
-        gp.linePaint.color = fg.copy(alpha = (if (dark) 0.20f else 0.16f) * alpha).toArgb()
-        gp.linePaint.strokeWidth = 1f / k
+    // build a second array for them. At fit zoom they are a faint web under the dust and
+    // they come up to full strength as the dots separate; at LINE_ALPHA 0f none are drawn
+    // at all, which is the cleanest far view of the lot.
+    if (!quiet && LINE_ALPHA > 0f && scene.epts.isNotEmpty()) {
+        val lineT = LINE_FLOOR + (1f - LINE_FLOOR) * (k / LINE_K_FULL).coerceIn(0f, 1f)
+        val lineA = LINE_ALPHA * lineT * alpha * (if (dark) 1f else 0.8f) * lineDim
+        gp.linePaint.color = fg.copy(alpha = lineA).toArgb()
+        gp.linePaint.strokeWidth = LINE_W_PX / k
         withTransform({
             translate(cx, cy)
             scale(k, k, Offset.Zero)
@@ -1011,8 +1097,12 @@ private fun DrawScope.drawDotsGraph(
     val cnt = gp.count
     cnt.fill(0)
     var visible = 0
+    var ni = 0
     for (p in scene.nodes) {
         if (p.folder) continue
+        val keep = lodKeep(ni, stride)
+        ni++
+        if (!keep) continue
         val sx = cx + p.x * k
         if (sx < -margin || sx > w + margin) continue
         val sy = cy + p.y * k
@@ -1034,8 +1124,12 @@ private fun DrawScope.drawDotsGraph(
     val fill = gp.fill
     fill.fill(0)
     val pts = gp.pts
+    ni = 0
     for (p in scene.nodes) {
         if (p.folder) continue
+        val keep = lodKeep(ni, stride)
+        ni++
+        if (!keep) continue
         val sx = cx + p.x * k
         if (sx < -margin || sx > w + margin) continue
         val sy = cy + p.y * k
@@ -1054,22 +1148,26 @@ private fun DrawScope.drawDotsGraph(
         val slot = b / SIZE_CLASSES
         val sc = b % SIZE_CLASSES
         gp.dotPaint.color = fade(slotColor(slot, dark), alpha).toArgb()
-        gp.dotPaint.strokeWidth = max(SIZE_R[sc] * 2f * k, MIN_DOT_PX)
+        gp.dotPaint.strokeWidth = (SIZE_R[sc] * 2f * k * DOT_SCALE).coerceIn(MIN_DOT_PX, MAX_DOT_PX)
         canvas.drawPoints(pts, gp.start[b] * 2, n * 2, gp.dotPaint)
     }
 
-    // the folders over the dots: the landmarks of the picture, so they sit on top, and
-    // they scale with the zoom rather than holding a fixed size
-    if (scene.folderPaths.isNotEmpty()) {
-        withTransform({
-            translate(cx, cy)
-            scale(k, k, Offset.Zero)
-        }) {
-            for (i in scene.folderPaths.indices) {
-                val path = scene.folderPaths[i] ?: continue
-                drawPath(path, fade(FolderLight[i % FolderLight.size], alpha))
-            }
-        }
+    // the folders over the dots: the landmarks of the picture, so they sit on top. They
+    // scale with the zoom, but keep a floor of their own: at fit zoom a folder square at
+    // the same weight as a dot would not read as a landmark at all.
+    for (p in scene.nodes) {
+        if (!p.folder) continue
+        val sx = cx + p.x * k
+        val sy = cy + p.y * k
+        if (sx < -margin || sx > w + margin) continue
+        if (sy < -margin || sy > h + margin) continue
+        val side = max(p.r * 2f * k, FOLDER_MIN_PX)
+        drawRoundRect(
+            color = fade(p.color, alpha),
+            topLeft = Offset(sx - side / 2f, sy - side / 2f),
+            size = androidx.compose.ui.geometry.Size(side, side),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(side * 0.3f)
+        )
     }
 
     if (selected != null) {
@@ -1313,9 +1411,8 @@ internal fun GraphV2(
             val s = buildScene(d, mode, parents, dark, limit)
             if (style == STYLE_MAP) layoutMap(s, mode, w, h)
             else if (s.nodes.size <= FORCE_MAX_NODES) layoutDots(s)
-            else layoutClustered(s)
+            else layoutClustered(s, w, h)
             buildEdges(s)
-            buildFolderPaths(s)
             s
         }
         scene = built
@@ -1372,9 +1469,8 @@ internal fun GraphV2(
         val built = withContext(Dispatchers.Default) {
             val s = buildFocusScene(folder, notes, total, dark)
             if (style == STYLE_MAP) layoutMap(s, MODE_BOTH, w, h)
-            else layoutClustered(s, focusStretch(w, h))
+            else layoutClustered(s, 0f, 0f, focusStretch(w, h))
             buildEdges(s)
-            buildFolderPaths(s)
             s
         }
         focusName = folder.name.ifBlank { "Folder" }
