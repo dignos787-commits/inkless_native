@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -318,7 +319,15 @@ fun InklessApp(store: Store) {
     val pager = rememberPagerState { 4 }
     val tab = pager.currentPage
     fun goTo(i: Int) {
-        if (i != pager.currentPage) scope.launch { pager.animateScrollToPage(i) }
+        val from = pager.currentPage
+        if (i == from) return
+        scope.launch {
+            // One tab away slides, the way a swipe would. Two or three away cuts
+            // straight there: animating across would compose and lay out the pages in
+            // between for a few frames each, which is the heaviest thing this screen
+            // can do, and nobody sees them.
+            if (abs(i - from) <= 1) pager.animateScrollToPage(i) else pager.scrollToPage(i)
+        }
     }
 
     // the page as it is drawn, kept for the next frame and for the next cold start
@@ -459,7 +468,11 @@ fun InklessApp(store: Store) {
                 HorizontalPager(
                     state = pager,
                     modifier = Modifier.fillMaxSize().padding(pad),
-                    userScrollEnabled = !editorOpen && !newFolderOpen
+                    userScrollEnabled = !editorOpen && !newFolderOpen,
+                    // The page next door is composed before the finger moves, not on
+                    // the first frame of the drag. Without this the first touch paid
+                    // for building a whole page and the swipe started heavy.
+                    beyondBoundsPageCount = 1
                 ) { page ->
                     if (page == 0) {
                         HomeV2(
@@ -480,7 +493,10 @@ fun InklessApp(store: Store) {
                             muted = muted,
                             onLoadMore = { loadMore() },
                             onNewFolder = { newFolderOpen = true },
-                            onOpen = { openNote(it) }
+                            onOpen = { openNote(it) },
+                            // the cascade plays when this page is the one settled on,
+                            // never while the pager is still moving under the finger
+                            play = pager.settledPage == 0
                         )
                     } else if (page == 1) {
                         FoldersV2(
