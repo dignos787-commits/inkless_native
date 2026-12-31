@@ -3,6 +3,7 @@ package inkless.pilot
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,13 +26,23 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicInteger
 
 @Composable
 internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  val barColor = if (dark) Color(0xFF1C1D22) else Color(0xFFFDFDFE)
  val markColor = if (dark) Color(0xFF34363D) else Color(0xFFE9E9EE)
  val off = if (dark) Color(0xFFE6E8EE) else Color(0xFF12141A)
- val pos by animateFloatAsState(tab.toFloat(), tween(300, easing = FastOutSlowInEasing))
+ // The tab he just tapped, taken from the same frame. The pager only reports its new
+ // page halfway through its own slide, so waiting for it made the bubble look late on
+ // every tap. Cleared the moment the pager gets there, or if it never does.
+ var picked by remember { mutableStateOf(-1) }
+ LaunchedEffect(tab, picked) { if (picked == tab) picked = -1 }
+ LaunchedEffect(picked) { if (picked >= 0) { delay(1200); picked = -1 } }
+ val shown = if (picked >= 0) picked else tab
+ // short, and fast from the first frame: FastOutSlowIn spent its first frames barely
+ // moving, which is exactly the lag he could feel
+ val pos by animateFloatAsState(shown.toFloat(), tween(190, easing = LinearOutSlowInEasing))
  val pill = RoundedCornerShape(31.dp)
 
  // Graph page only: a few idle seconds after he arrives, the bar folds itself away and
@@ -39,13 +50,21 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  // fold, so the timer only runs while the graph is the page on screen.
  var folded by remember { mutableStateOf(false) }
  // taps on the bar during this visit to the graph page: the first fold waits 3s, every
- // fold after a tap waits 4s
- var taps by remember(tab) { mutableStateOf(0) }
+ // fold after a tap waits 4s. Counted outside composition, so a tap never recomposes
+ // the bar and never restarts an animation.
+ val taps = remember(tab) { AtomicInteger(0) }
  LaunchedEffect(tab) { folded = false }
- LaunchedEffect(tab, folded, taps) {
+ LaunchedEffect(tab, folded) {
   if (tab != 2 || folded) return@LaunchedEffect
-  delay(if (taps == 0) 3000L else 4000L)
-  folded = true
+  var seen = taps.get()
+  var wait = if (seen == 0) 3000L else 4000L
+  while (true) {
+   delay(wait)
+   val now = taps.get()
+   if (now != seen) { seen = now; wait = 4000L; continue }
+   folded = true
+   return@LaunchedEffect
+  }
  }
  // 0 while the bar is out, 1 once it has folded away: one short slide and fade
  val away by animateFloatAsState(if (folded) 1f else 0f, tween(220, easing = FastOutSlowInEasing))
@@ -79,7 +98,7 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  .background(markColor, RoundedCornerShape(25.dp))
  )
 
- NavRow(tab, off, Modifier.fillMaxHeight())
+ NavRow(shown, off, Modifier.fillMaxHeight())
 
  // touch areas
  Row(Modifier.fillMaxSize()) {
@@ -90,7 +109,7 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  .fillMaxHeight()
  .clip(pill)
  .semantics { contentDescription = NAMES[i] }
- .clickable(enabled = !folded) { taps += 1; onTab(i) }
+ .clickable(enabled = !folded) { taps.getAndIncrement(); picked = i; onTab(i) }
  )
  }
  }
@@ -99,7 +118,9 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  // what the bar leaves behind on the graph page: one small round button at the right
  // edge, sitting just above the line the bar was on, so the graph's toolbar at the top
  // and its footer line at the bottom both stay clear of it
- if (away > 0.01f) {
+ // The handle stays composed and is faded from the draw layer, so the fold animation
+ // does not recompose the whole bar frame by frame. It only takes touches once it is
+ // the thing on screen.
  Box(
  Modifier
  .align(Alignment.CenterEnd)
@@ -108,11 +129,14 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  .size(46.dp)
  .shadow(8.dp, CircleShape)
  .background(barColor, CircleShape)
- .semantics { contentDescription = "Show tabs" }
- .clickable { taps += 1; folded = false },
+ .then(
+  if (folded) Modifier
+   .semantics { contentDescription = "Show tabs" }
+   .clickable { taps.getAndIncrement(); folded = false }
+  else Modifier
+ ),
  contentAlignment = Alignment.Center
  ) { GraphMark(Color(0xFF0A84FF)) }
- }
  }
 }
 
@@ -128,7 +152,7 @@ private fun NavRow(tab: Int, off: Color, modifier: Modifier) {
 
  Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
  for (i in 0 until 4) {
- val tint by animateColorAsState(if (tab == i) Color(0xFF0A84FF) else off, tween(250))
+ val tint by animateColorAsState(if (tab == i) Color(0xFF0A84FF) else off, tween(170, easing = LinearOutSlowInEasing))
  Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
  Canvas(Modifier.size(27.dp)) {
  scale(size.width / 24f, pivot = Offset.Zero) {
