@@ -456,6 +456,23 @@ fun InklessApp(store: Store) {
         )
     }
 
+    // The graph is read and mapped in the background as soon as the notes are on
+    // screen, so tapping the Graph tab draws a picture that is already there instead of
+    // an empty canvas. The short pause lets a burst of saves read the notes once, and
+    // keeps the first home page from queueing behind a big read at startup.
+    LaunchedEffect(loaded, dataKey, dark) {
+        if (!loaded) return@LaunchedEffect
+        delay(400)
+        val list = folders.toList()
+        val key = foldersKey(list)
+        if (GraphWarm.matches(dataKey, key, dark)) return@LaunchedEffect
+        val built = withContext(Dispatchers.IO) { buildGraphData(store, list, dark) }
+        GraphWarm.key = dataKey
+        GraphWarm.folders = key
+        GraphWarm.dark = dark
+        GraphWarm.data = built
+    }
+
     fun loadMore() {
         if (loadingMore || notes.size >= total) return
         val mine = seq
