@@ -65,6 +65,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.draw.clip
 
 // one dot: the note's id and title, the name of the folder it sits in, and the note's
 // own colour when it has one. The app keeps a folder as an id and a colour as an
