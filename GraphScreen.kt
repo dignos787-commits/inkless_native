@@ -35,6 +35,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -262,10 +263,12 @@ fun GraphScreen(
     }
     val measurer = rememberTextMeasurer(cacheSize = 512)
 
-    // the panel and the footer sit on the page colour, so they read in both themes
-    val pillBg = if (text.luminance() > 0.5f) Color(0xFFEDEDF2) else Color(0xFF1D212D)
-    val pillEdge = if (text.luminance() > 0.5f) Color(0xFFD2D2DA) else Color(0xFF333A4D)
-    val panelBg = if (text.luminance() > 0.5f) Color(0xFFF6F6F9) else Color(0xFF151822)
+    // the pills are judged from the page behind them, not from the text colour: on the
+    // dark page they are a dark surface with light labels, and the other way round
+    val darkPage = background.luminance() < 0.5f
+    val pillBg = if (darkPage) Color(0xFF1D212D) else Color(0xFFEDEDF2)
+    val pillEdge = if (darkPage) Color(0xFF333A4D) else Color(0xFFD2D2DA)
+    val panelBg = if (darkPage) Color(0xFF151822) else Color(0xFFF6F6F9)
 
     fun fit() {
         if (size == IntSize.Zero || graph.nodes.isEmpty()) return
@@ -343,28 +346,41 @@ fun GraphScreen(
                     drawPath(path, line, style = Stroke(0.8.dp.toPx()))
                 } else drawLine(line, a, b, 0.8.dp.toPx())
             }
+            // shapes first, then names, and a name that would land on one already drawn
+            // is left out: zoomed in, every dot owns the same few pixels and unbroken
+            // labels over each other read as noise. Folder names get first claim.
             for (n in graph.nodes) {
                 val p = at(n)
                 if (p.x < -200f || p.x > this.size.width + 50f || p.y < -30f || p.y > this.size.height + 30f) continue
-                val base = if (map) (if (n.isFolder) 7f else if (n.item?.group != null) 7f else 4f)
-                else (if (n.isFolder) 12f else if (n.item?.group != null) 7f else 4.5f)
+                val base = if (map) (if (n.isFolder) 5f else if (n.item?.group != null) 6f else 4f)
+                else (if (n.isFolder) 8f else if (n.item?.group != null) 6.5f else 4.5f)
                 val r = max(1.5f, base * zoom)
                 if (n.isFolder) drawRect(n.color, p - Offset(r, r), Size(r * 2f, r * 2f))
                 else drawCircle(n.color, r, p)
-                val showLabel = if (map) zoom > 0.6f else (n.isFolder || zoom > 1.4f)
-                if (showLabel) {
-                    val label = measurer.measure(
-                        n.label.take(30),
-                        TextStyle(color = text, fontSize = 12.sp),
-                        maxLines = 1
-                    )
-                    if (map && n.isFolder) {
-                        drawText(label, topLeft = Offset(p.x - label.size.width / 2f, p.y - r - label.size.height - 9f))
-                    } else {
-                        drawText(label, topLeft = p + Offset(r + 5f, -label.size.height / 2f))
-                    }
+            }
+            val boxes = ArrayList<Rect>(256)
+            fun place(n: Node) {
+                val p = at(n)
+                if (p.x < -200f || p.x > this.size.width + 50f || p.y < -30f || p.y > this.size.height + 30f) return
+                val base = if (map) (if (n.isFolder) 5f else 4f) else (if (n.isFolder) 8f else 4.5f)
+                val r = max(1.5f, base * zoom)
+                val label = measurer.measure(
+                    n.label.take(30),
+                    TextStyle(color = text, fontSize = 12.sp),
+                    maxLines = 1
+                )
+                val tl = if (map && n.isFolder)
+                    Offset(p.x - label.size.width / 2f, p.y - r - label.size.height - 9f)
+                else p + Offset(r + 5f, -label.size.height / 2f)
+                val rect = Rect(tl, Size(label.size.width.toFloat(), label.size.height.toFloat()))
+                if (boxes.size < 400 && boxes.none { it.overlaps(rect) }) {
+                    boxes.add(rect)
+                    drawText(label, topLeft = tl)
                 }
             }
+            if (!map || zoom > 0.6f) for (n in graph.nodes) if (n.isFolder) place(n)
+            val noteLabels = if (map) zoom > 0.6f else zoom > 1.4f
+            if (noteLabels) for (n in graph.nodes) if (!n.isFolder) place(n)
         }
 
         Row(
