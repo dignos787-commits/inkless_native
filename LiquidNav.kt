@@ -50,11 +50,18 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  // 0 while the bar is out, 1 once it has folded away: one short slide and fade
  val away by animateFloatAsState(if (folded) 1f else 0f, tween(220, easing = FastOutSlowInEasing))
 
- BoxWithConstraints(
+ // the handle has to outlive the bar, so the bar is the part that slides away and the
+ // handle is its sibling, not its child
+ Box(
  Modifier
  .fillMaxWidth()
- .padding(start = 40.dp, end = 40.dp, bottom = 28.dp)
+ .padding(bottom = 28.dp)
  .height(62.dp)
+ ) {
+ BoxWithConstraints(
+ Modifier
+ .fillMaxSize()
+ .padding(start = 40.dp, end = 40.dp)
  .graphicsLayer {
   alpha = 1f - away
   translationX = away * (size.width + 40.dp.toPx())
@@ -87,6 +94,7 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  )
  }
  }
+ }
 
  // what the bar leaves behind on the graph page: one small round button at the right
  // edge, sitting just above the line the bar was on, so the graph's toolbar at the top
@@ -95,7 +103,7 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
  Box(
  Modifier
  .align(Alignment.CenterEnd)
- .offset { IntOffset(32.dp.roundToPx(), -10.dp.roundToPx()) }
+ .offset { IntOffset((-8).dp.roundToPx(), (-10).dp.roundToPx()) }
  .graphicsLayer { alpha = away }
  .size(46.dp)
  .shadow(8.dp, CircleShape)
