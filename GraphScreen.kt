@@ -298,8 +298,9 @@ fun GraphScreen(
 ) {
     // Show, Style and Colour are read back from the app's UI preferences, so the graph
     // opens the way he last left it
-    val prefs = remember {
-        LocalContext.current.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+    val ctx = LocalContext.current
+    val prefs = remember(ctx) {
+        ctx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
     }
     var show by remember { mutableStateOf(prefs.getString(KEY_SHOW, "Both") ?: "Both") }
     var map by remember { mutableStateOf(prefs.getBoolean(KEY_MAP, false)) }
