@@ -12,6 +12,7 @@ package inkless.pilot
 //  - the label measurer keeps a bigger cache, because the design measures a label per
 //    visible node per frame and the default cache holds eight.
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -87,6 +89,13 @@ private const val LIMIT = 700
 private const val MAX_GROUPS = 100
 
 private val GRAPH_ACCENT = Color(0xFF0A84FF)
+
+// the three switches are remembered in the app's own UI preferences, the same file the
+// sort order is kept in
+private const val UI_PREFS = "inkless_ui"
+private const val KEY_SHOW = "graph_show"
+private const val KEY_MAP = "graph_map"
+private const val KEY_SAVED = "graph_saved"
 
 private class Item(
     val folder: String,
@@ -179,6 +188,49 @@ private fun buildGraph(
     return Graph(nodes, links)
 }
 
+// One built layout, kept between compositions: coming back to the tab draws the picture
+// it left instead of laying it out again. One slot is enough, because only one graph is
+// ever on screen, and every input it was built from is compared before it is reused.
+private class Built(
+    val notes: List<GraphNoteView>,
+    val from: Int,
+    val to: Int,
+    val map: Boolean,
+    val show: String,
+    val saved: Boolean,
+    val folderColors: Map<String, Color>,
+    val tall: Float,
+    val headGrey: Color,
+    val noteGrey: Color,
+    val graph: Graph
+)
+
+private object LayoutCache {
+    @Volatile var last: Built? = null
+}
+
+private fun builtGraph(
+    notes: List<GraphNoteView>,
+    from: Int,
+    to: Int,
+    map: Boolean,
+    show: String,
+    saved: Boolean,
+    folderColors: Map<String, Color>,
+    tall: Float,
+    headGrey: Color,
+    noteGrey: Color
+): Graph {
+    val c = LayoutCache.last
+    if (c != null && c.notes === notes && c.from == from && c.to == to && c.map == map &&
+        c.show == show && c.saved == saved && c.folderColors === folderColors &&
+        c.tall == tall && c.headGrey == headGrey && c.noteGrey == noteGrey
+    ) return c.graph
+    val g = buildGraph(itemsFor(notes, from, to), map, show, saved, folderColors, tall, headGrey, noteGrey)
+    LayoutCache.last = Built(notes, from, to, map, show, saved, folderColors, tall, headGrey, noteGrey, g)
+    return g
+}
+
 // a pill button, the way the preview draws its header
 @Composable
 private fun Pill(
@@ -244,9 +296,17 @@ fun GraphScreen(
     modifier: Modifier = Modifier,
     folderColors: Map<String, Color> = emptyMap()
 ) {
-    var show by remember { mutableStateOf("Both") }
-    var map by remember { mutableStateOf(false) }
-    var saved by remember { mutableStateOf(true) }
+    // Show, Style and Colour are read back from the app's UI preferences, so the graph
+    // opens the way he last left it
+    val prefs = remember {
+        LocalContext.current.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+    }
+    var show by remember { mutableStateOf(prefs.getString(KEY_SHOW, "Both") ?: "Both") }
+    var map by remember { mutableStateOf(prefs.getBoolean(KEY_MAP, false)) }
+    var saved by remember { mutableStateOf(prefs.getBoolean(KEY_SAVED, true)) }
+    fun setShow(v: String) { show = v; prefs.edit().putString(KEY_SHOW, v).apply() }
+    fun setMap(v: Boolean) { map = v; prefs.edit().putBoolean(KEY_MAP, v).apply() }
+    fun setSaved(v: Boolean) { saved = v; prefs.edit().putBoolean(KEY_SAVED, v).apply() }
     var panel by remember { mutableStateOf(false) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableStateOf(1f) }
@@ -259,7 +319,7 @@ fun GraphScreen(
     val headGrey = text.copy(alpha = 0.85f)
     val noteGrey = muted
     val graph = remember(notes, range, map, show, saved, folderColors, tall, headGrey, noteGrey) {
-        buildGraph(itemsFor(notes, range.first, range.second), map, show, saved, folderColors, tall, headGrey, noteGrey)
+        builtGraph(notes, range.first, range.second, map, show, saved, folderColors, tall, headGrey, noteGrey)
     }
     val measurer = rememberTextMeasurer(cacheSize = 512)
 
@@ -405,14 +465,14 @@ fun GraphScreen(
                     .background(panelBg)
                     .padding(12.dp)
             ) {
-                PanelRow("Show", listOf("Folders", "Notes", "Both"), show, pillBg, text, pillEdge) { show = it }
+                PanelRow("Show", listOf("Folders", "Notes", "Both"), show, pillBg, text, pillEdge) { setShow(it) }
                 PanelRow("Style", listOf("Dots", "Map"), if (map) "Map" else "Dots", pillBg, text, pillEdge) {
-                    map = it == "Map"
+                    setMap(it == "Map")
                 }
                 PanelRow(
                     "Colour", listOf("My colours", "Gray"),
                     if (saved) "My colours" else "Gray", pillBg, text, pillEdge
-                ) { saved = it == "My colours" }
+                ) { setSaved(it == "My colours") }
                 Text("\u25a0 folder   \u25cf note", color = muted, fontSize = 12.sp)
             }
         }
@@ -465,11 +525,74 @@ private fun graphViews(
     return out to colors
 }
 
+// Everything the graph draws, read and mapped once and kept for the life of the process.
+// Only the mapped views are kept: the rows they were made from are dropped, so a
+// hundred thousand notes are held once, not twice.
+internal class GraphData(
+    val views: List<GraphNoteView>,
+    val folderColors: Map<String, Color>
+)
+
+internal object GraphWarm {
+    var data by mutableStateOf<GraphData?>(null)
+    var key by mutableStateOf(Int.MIN_VALUE)
+    var folders by mutableStateOf(Int.MIN_VALUE)
+    var dark by mutableStateOf<Boolean?>(null)
+
+    fun matches(key: Int, folders: Int, dark: Boolean): Boolean =
+        data != null && this.key == key && this.folders == folders && this.dark == dark
+}
+
+// what the folders are, cheaply, so the cache above can tell when they changed
+internal fun foldersKey(folders: List<Folder>): Int {
+    var h = 7
+    for (f in folders) {
+        h = 31 * h + f.id.hashCode()
+        h = 31 * h + f.name.hashCode()
+        h = 31 * h + f.color
+        h = 31 * h + f.emoji.hashCode()
+    }
+    return h
+}
+
+// every note, read and mapped. Seconds of work on a hundred thousand notes, so this
+// always runs off the main thread; MainActivity calls it as soon as the app has notes.
+internal fun buildGraphData(store: Store, folders: List<Folder>, dark: Boolean): GraphData {
+    store.awaitWrites()
+    val rows = store.graphNotes()
+    val mapped = graphViews(rows, folders, dark)
+    return GraphData(mapped.first, mapped.second)
+}
+
+// The data the page draws: what is already in memory, and a background read when that
+// is out of date. Never blocks the frame, and the previous picture stays up while a
+// rebuild runs.
+@Composable
+private fun graphData(
+    store: Store,
+    refreshKey: Int,
+    folders: List<Folder>,
+    dark: Boolean
+): GraphData? {
+    val fk = foldersKey(folders)
+    LaunchedEffect(refreshKey, fk, dark) {
+        if (GraphWarm.matches(refreshKey, fk, dark)) return@LaunchedEffect
+        val list = folders.toList()
+        val built = withContext(Dispatchers.IO) { buildGraphData(store, list, dark) }
+        GraphWarm.key = refreshKey
+        GraphWarm.folders = fk
+        GraphWarm.dark = dark
+        GraphWarm.data = built
+    }
+    // the picture that is in memory is always the one to draw: after a theme change its
+    // dots are briefly the old shade, which beats a blank canvas until the rebuild lands
+    return GraphWarm.data
+}
+
 /**
- * The Graph tab. Reads every note once (five columns, no bodies) the first time the
- * tab is shown and again whenever a note was saved, deleted or restored, then hands
- * them to [GraphScreen]. Named GraphTab, not GraphPage: the old Home.kt still
- * declares a GraphPage of its own.
+ * The Graph tab. Draws the notes GraphWarm already holds; the read and the mapping
+ * happen in the background as soon as the app has its notes (see the warm-up in
+ * MainActivity), so tapping the tab shows the picture instead of an empty canvas.
  */
 @Composable
 internal fun GraphTab(
@@ -483,28 +606,14 @@ internal fun GraphTab(
     active: Boolean,
     onOpenNote: (Long) -> Unit
 ) {
-    var rows by remember { mutableStateOf<List<GraphNote>>(emptyList()) }
-    // which refreshKey the rows above came from: -1 until the first read lands
-    var loadedKey by remember { mutableStateOf(-1) }
-
-    LaunchedEffect(active, refreshKey) {
-        if (!active || loadedKey == refreshKey) return@LaunchedEffect
-        val list = withContext(Dispatchers.IO) {
-            store.awaitWrites()
-            store.graphNotes()
-        }
-        rows = list
-        loadedKey = refreshKey
-    }
-
-    val mapped = remember(rows, folders, dark) { graphViews(rows, folders, dark) }
+    val data = graphData(store, refreshKey, folders, dark)
     GraphScreen(
-        notes = mapped.first,
+        notes = data?.views ?: emptyList(),
         onOpenNote = onOpenNote,
         background = bg,
         text = fg,
         muted = muted,
         active = active,
-        folderColors = mapped.second
+        folderColors = data?.folderColors ?: emptyMap()
     )
 }
