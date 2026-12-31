@@ -355,6 +355,21 @@ fun InklessApp(store: Store) {
         }
     }
 
+    // the graph knows a note by its id only, so the whole note is read before the
+    // editor opens on it (the graph holds no bodies)
+    fun openNoteById(id: Long) {
+        scope.launch {
+            val full = withContext(Dispatchers.IO) {
+                store.awaitWrites()
+                store.getNote(id)
+            }
+            if (full != null) {
+                editing = full
+                editorOpen = true
+            }
+        }
+    }
+
     val bg = if (dark) Color(0xFF0C0C0E) else Color(0xFFF6F8FA)
     val fg = if (dark) Color(0xFFECEEF2) else Color(0xFF1A1C1F)
     val muted = if (dark) Color(0xFF9AA3AD) else Color(0xFF5F6368)
@@ -509,15 +524,18 @@ fun InklessApp(store: Store) {
                             onOpenNote = { openNote(it) }
                         )
                     } else if (page == 2) {
-                        GraphV2(
+                        GraphTab(
                             store = store,
                             folders = folders,
                             refreshKey = dataKey,
                             dark = dark,
+                            bg = bg,
                             fg = fg,
                             muted = muted,
-                            onOpenNote = { openNote(it) },
-                            onOpenFolder = { f -> query = f.name; goTo(0) }
+                            // true only while the graph is the page on screen: its sway
+                            // stops the moment another tab, the editor or a dialog covers it
+                            active = tab == 2 && !editorOpen && !newFolderOpen,
+                            onOpenNote = { id -> openNoteById(id) }
                         )
                     } else {
                         MorePage(
