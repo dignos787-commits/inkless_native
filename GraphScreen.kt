@@ -1,0 +1,492 @@
+package inkless.pilot
+// GRAPH V3: the graph screen Sabir picked, wired to the app's notes.
+//
+// The layout, the 700-item limit, the "+ N notes" group nodes and the drill-in stack,
+// the Folders/Notes/Both and Dots/Map switches, My colours/Obsidian, Fit, the gentle
+// sway and the label threshold are the reference design's, unchanged. What is new here:
+//
+//  - it reads the app's notes and folders instead of a hardcoded sample list,
+//  - the page's colours are passed in, so it draws on the light theme too,
+//  - a tap on a note opens that note in the app's editor by id,
+//  - the sway only runs while the graph tab is the one on screen (see `active`),
+//  - the label measurer keeps a bigger cache, because the design measures a label per
+//    visible node per frame and the default cache holds eight.
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.luminance
+
+// one dot: the note's id and title, the name of the folder it sits in, and the note's
+// own colour when it has one. The app keeps a folder as an id and a colour as an
+// index; GraphTab below turns both into these.
+data class GraphNoteView(
+    val id: Long,
+    val title: String,
+    val folder: String,
+    val color: Color? = null
+)
+
+private const val NO_FOLDER = "No folder"
+
+// the design's own limit: at most this many items on screen, the rest folded into
+// groups of equal size
+private const val LIMIT = 700
+private const val MAX_GROUPS = 100
+
+private val GRAPH_ACCENT = Color(0xFF0A84FF)
+
+private class Item(
+    val folder: String,
+    val label: String,
+    val note: GraphNoteView? = null,
+    val group: Pair<Int, Int>? = null
+)
+
+private class Node(
+    val x: Float,
+    val y: Float,
+    val label: String,
+    val color: Color,
+    val isFolder: Boolean,
+    val item: Item? = null
+)
+
+private class Graph(val nodes: List<Node>, val links: List<Pair<Node, Node>>)
+
+/** At most 700 items: some notes, and the rest in equal groups. */
+private fun itemsFor(notes: List<GraphNoteView>, start: Int, end: Int): List<Item> {
+    val n = end - start
+    val groups = if (n <= LIMIT) 0 else min(MAX_GROUPS, ceil((n - LIMIT + MAX_GROUPS) / LIMIT.toDouble()).toInt())
+    val shown = if (groups == 0) n else LIMIT - groups
+    val out = ArrayList<Item>()
+    for (i in start until start + shown) out.add(Item(notes[i].folder, notes[i].title, notes[i]))
+    val rest = n - shown
+    for (j in 0 until groups) {
+        val a = start + shown + (rest.toLong() * j / groups).toInt()
+        val b = start + shown + (rest.toLong() * (j + 1) / groups).toInt()
+        out.add(Item("More notes", "+ ${b - a} notes", group = a to b))
+    }
+    return out
+}
+
+private fun folderColorOf(folder: String, known: Map<String, Color>): Color {
+    known[folder]?.let { return it }
+    val n = FolderLight.size
+    return FolderLight[((folder.hashCode() % n) + n) % n]
+}
+
+private fun buildGraph(
+    items: List<Item>, map: Boolean, show: String, saved: Boolean,
+    folderColors: Map<String, Color>, tall: Float,
+    headGrey: Color, noteGrey: Color
+): Graph {
+    val nodes = ArrayList<Node>()
+    val links = ArrayList<Pair<Node, Node>>()
+    val placed = ArrayList<Triple<Float, Float, Float>>()
+    var mapY = 0f
+    var first: Node? = null
+    for ((folder, list) in items.groupBy { it.folder }) {
+        val base = folderColorOf(folder, folderColors)
+        val folderColor = if (saved) base else headGrey
+        fun noteColor(i: Item) = if (saved) i.note?.color ?: base else noteGrey
+        val rows = if (show == "Folders") list.filter { it.group != null } else list
+        var x = 0f
+        var y = 0f
+        val height = max(1, rows.size) * 22f
+        if (map) {
+            y = mapY + height / 2
+        } else {
+            val radius = 17f * sqrt(rows.size.toFloat()) + 30f
+            var t = 0f
+            while (placed.any { hypot(it.first - x, it.second - y) < it.third + radius }) {
+                t += 0.25f
+                x = 7f * t * cos(t)
+                y = 7f * t * sin(t) * tall
+            }
+            placed.add(Triple(x, y, radius))
+        }
+        val head = if (show != "Notes") Node(x, y, folder, folderColor, true).also { nodes.add(it) } else null
+        val made = ArrayList<Node>()
+        rows.forEachIndexed { i, item ->
+            val d = 17f * sqrt(i + 1.5f)
+            val q = i * 2.39996f
+            val node = if (map) Node(190f, mapY + i * 22f + 11f, item.label, noteColor(item), false, item)
+            else Node(x + d * cos(q), y + d * sin(q), item.label, noteColor(item), false, item)
+            nodes.add(node)
+            made.add(node)
+            if (head != null) links.add(head to node)
+            else if (!map && i > 0) links.add(made[(i - 1) / 4] to node)
+        }
+        if (map) mapY += height + 26f
+        else if (head != null) {
+            val root = first
+            if (root == null) first = head else links.add(root to head)
+        }
+    }
+    return Graph(nodes, links)
+}
+
+// a pill button, the way the preview draws its header
+@Composable
+private fun Pill(
+    label: String,
+    on: Boolean,
+    bg: Color,
+    fg: Color,
+    edge: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier
+            .clip(shape)
+            .background(if (on) GRAPH_ACCENT.copy(alpha = 0.30f) else bg)
+            .border(1.dp, if (on) GRAPH_ACCENT else edge, shape)
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(label, color = fg, fontSize = 14.sp, maxLines = 1)
+    }
+}
+
+// one labelled row of the options panel
+@Composable
+private fun PanelRow(
+    title: String,
+    values: List<String>,
+    current: String,
+    bg: Color,
+    fg: Color,
+    edge: Color,
+    onPick: (String) -> Unit
+) {
+    Text(title, color = fg.copy(alpha = 0.75f), fontSize = 12.sp)
+    Row(
+        Modifier.padding(top = 4.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        values.forEach { v -> Pill(v, v == current, bg, fg, edge) { onPick(v) } }
+    }
+}
+
+private fun countText(n: Int): String {
+    val s = n.toString()
+    val out = StringBuilder()
+    for ((i, ch) in s.withIndex()) {
+        if (i > 0 && (s.length - i) % 3 == 0) out.append(',')
+        out.append(ch)
+    }
+    return out.toString()
+}
+
+@Composable
+fun GraphScreen(
+    notes: List<GraphNoteView>,
+    onOpenNote: (Long) -> Unit,
+    background: Color,
+    text: Color,
+    muted: Color,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    folderColors: Map<String, Color> = emptyMap()
+) {
+    var show by remember { mutableStateOf("Both") }
+    var map by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(true) }
+    var panel by remember { mutableStateOf(false) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var zoom by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var time by remember { mutableStateOf(0f) }
+    var fitCount by remember { mutableStateOf(0) }
+    val stack = remember(notes) { mutableStateListOf<Pair<Int, Int>>() }
+    val range = stack.lastOrNull() ?: (0 to notes.size)
+    val tall = if (size.width > 0) (size.height.toFloat() / size.width).coerceIn(1f, 2f) else 1.6f
+    val headGrey = text.copy(alpha = 0.85f)
+    val noteGrey = muted
+    val graph = remember(notes, range, map, show, saved, folderColors, tall, headGrey, noteGrey) {
+        buildGraph(itemsFor(notes, range.first, range.second), map, show, saved, folderColors, tall, headGrey, noteGrey)
+    }
+    val measurer = rememberTextMeasurer(cacheSize = 512)
+
+    // the panel and the footer sit on the page colour, so they read in both themes
+    val pillBg = if (text.luminance() > 0.5f) Color(0xFFEDEDF2) else Color(0xFF1D212D)
+    val pillEdge = if (text.luminance() > 0.5f) Color(0xFFD2D2DA) else Color(0xFF333A4D)
+    val panelBg = if (text.luminance() > 0.5f) Color(0xFFF6F6F9) else Color(0xFF151822)
+
+    fun fit() {
+        if (size == IntSize.Zero || graph.nodes.isEmpty()) return
+        val w = size.width.toFloat()
+        val h = size.height.toFloat()
+        if (map) {
+            zoom = min(1.2f, (w - 24f) / 340f)
+            offset = Offset(w / 2f - 110f * zoom, 80f)
+        } else {
+            val l = graph.nodes.minOf { it.x }
+            val r = graph.nodes.maxOf { it.x }
+            val t = graph.nodes.minOf { it.y }
+            val b = graph.nodes.maxOf { it.y }
+            zoom = min(1.5f, min((w - 30f) / (r - l + 30f), (h - 140f) / (b - t + 30f)))
+            offset = Offset(w / 2f - (l + r) / 2f * zoom, h / 2f - (t + b) / 2f * zoom)
+        }
+    }
+
+    fun zoomAbout(factor: Float) {
+        if (size == IntSize.Zero) return
+        val next = (zoom * factor).coerceIn(0.05f, 20f)
+        val centre = Offset(size.width / 2f, size.height / 2f)
+        offset = centre - (centre - offset) * (next / zoom)
+        zoom = next
+    }
+
+    LaunchedEffect(size, range, map, show, notes, fitCount) { fit() }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        while (true) withFrameNanos { time = (it % 1_000_000_000_000L) / 1e9f }
+    }
+    BackHandler(enabled = stack.isNotEmpty()) { stack.removeAt(stack.lastIndex) }
+
+    val shownItems = graph.nodes.count { it.item != null }
+    val totalNotes = range.second - range.first
+    val info = "${countText(shownItems)} items on screen \u00b7 ${countText(totalNotes)} notes here"
+
+    Box(modifier.fillMaxSize().background(background)) {
+        Canvas(
+            Modifier.fillMaxSize().clipToBounds()
+                .onSizeChanged { size = it }
+                .pointerInput(Unit) {
+                    detectTransformGestures { center, pan, change, _ ->
+                        val next = (zoom * change).coerceIn(0.05f, 20f)
+                        offset = center - (center - offset) * (next / zoom) + pan
+                        zoom = next
+                    }
+                }
+                .pointerInput(graph) {
+                    detectTapGestures { tap ->
+                        panel = false
+                        val hit = graph.nodes
+                            .filter { it.item != null }
+                            .minByOrNull { (Offset(it.x, it.y) * zoom + offset - tap).getDistance() }
+                        if (hit != null && (Offset(hit.x, hit.y) * zoom + offset - tap).getDistance() < 18.dp.toPx()) {
+                            val group = hit.item?.group
+                            if (group != null) stack.add(group) else hit.item?.note?.let { onOpenNote(it.id) }
+                        }
+                    }
+                }
+        ) {
+            fun at(n: Node): Offset {
+                val sway = if (map) Offset.Zero
+                else Offset(sin(time * 0.667f + n.x) * 3f, cos(time * 0.556f + n.y) * 3f)
+                return (Offset(n.x, n.y) + sway) * zoom + offset
+            }
+            for ((from, to) in graph.links) {
+                val a = at(from)
+                val b = at(to)
+                if (max(a.y, b.y) < 0 || min(a.y, b.y) > this.size.height) continue
+                val line = to.color.copy(alpha = 0.33f)
+                if (map) {
+                    val mid = (a.x + b.x) / 2
+                    val path = Path().apply { moveTo(a.x, a.y); cubicTo(mid, a.y, mid, b.y, b.x, b.y) }
+                    drawPath(path, line, style = Stroke(0.8.dp.toPx()))
+                } else drawLine(line, a, b, 0.8.dp.toPx())
+            }
+            for (n in graph.nodes) {
+                val p = at(n)
+                if (p.x < -200f || p.x > this.size.width + 50f || p.y < -30f || p.y > this.size.height + 30f) continue
+                val base = if (map) (if (n.isFolder) 7f else if (n.item?.group != null) 7f else 4f)
+                else (if (n.isFolder) 12f else if (n.item?.group != null) 7f else 4.5f)
+                val r = max(1.5f, base * zoom)
+                if (n.isFolder) drawRect(n.color, p - Offset(r, r), Size(r * 2f, r * 2f))
+                else drawCircle(n.color, r, p)
+                val showLabel = if (map) zoom > 0.6f else (n.isFolder || zoom > 1.4f)
+                if (showLabel) {
+                    val label = measurer.measure(
+                        n.label.take(30),
+                        TextStyle(color = text, fontSize = 12.sp),
+                        maxLines = 1
+                    )
+                    if (map && n.isFolder) {
+                        drawText(label, topLeft = Offset(p.x - label.size.width / 2f, p.y - r - label.size.height - 9f))
+                    } else {
+                        drawText(label, topLeft = p + Offset(r + 5f, -label.size.height / 2f))
+                    }
+                }
+            }
+        }
+
+        Row(
+            Modifier.align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (stack.isNotEmpty()) Pill("Back", false, pillBg, text, pillEdge) { stack.removeAt(stack.lastIndex) }
+            Pill("Fit", false, pillBg, text, pillEdge) { fitCount++ }
+            Pill("\u2212", false, pillBg, text, pillEdge) { zoomAbout(1f / 1.5f) }
+            Pill("+", false, pillBg, text, pillEdge) { zoomAbout(1.5f) }
+            Spacer(Modifier.weight(1f))
+            Pill("Options", panel, pillBg, text, pillEdge) { panel = !panel }
+        }
+
+        if (panel) {
+            Column(
+                Modifier.align(Alignment.TopEnd)
+                    .padding(top = 56.dp, end = 10.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(panelBg)
+                    .padding(12.dp)
+            ) {
+                PanelRow("Show", listOf("Folders", "Notes", "Both"), show, pillBg, text, pillEdge) { show = it }
+                PanelRow("Style", listOf("Dots", "Map"), if (map) "Map" else "Dots", pillBg, text, pillEdge) {
+                    map = it == "Map"
+                }
+                PanelRow(
+                    "Colour", listOf("My colours", "Obsidian"),
+                    if (saved) "My colours" else "Obsidian", pillBg, text, pillEdge
+                ) { saved = it == "My colours" }
+                Text("\u25a0 folder   \u25cf note", color = muted, fontSize = 12.sp)
+            }
+        }
+
+        Text(
+            info,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+            color = text,
+            fontSize = 14.sp
+        )
+    }
+}
+
+// The app keeps a folder as an id and both note and folder colours as indexes; the
+// screen wants a folder name per note and a colour per folder name. Done once per
+// load, not per frame.
+private fun graphViews(
+    rows: List<GraphNote>,
+    folders: List<Folder>,
+    dark: Boolean
+): Pair<List<GraphNoteView>, Map<String, Color>> {
+    val names = HashMap<Long, String>(folders.size * 2)
+    val colors = HashMap<String, Color>(folders.size * 2)
+    for (f in folders) {
+        val name = f.name.ifBlank { NO_FOLDER }
+        names[f.id] = name
+        // the folder colours the folders page and the home folders row use
+        val n = FolderLight.size
+        colors[name] = FolderLight[((f.color % n) + n) % n]
+    }
+    // notes in no folder are their own cluster, in the neutral grey the app uses for a
+    // note that has no colour of its own
+    colors.putIfAbsent(NO_FOLDER, if (dark) Color(0xFF8A96A6) else Color(0xFF7C8898))
+    val out = ArrayList<GraphNoteView>(rows.size)
+    for (n in rows) {
+        out.add(
+            GraphNoteView(
+                id = n.id,
+                title = n.title.ifBlank { "Untitled" },
+                folder = names[n.folderId] ?: NO_FOLDER,
+                // the same six hues the cards use, taken from the set that reads as a
+                // small dot on this background: the light set on the dark theme, the
+                // dark set on the light theme
+                color = if (n.color in 1..6) {
+                    if (dark) PaletteLight[n.color - 1] else PaletteDark[n.color - 1]
+                } else null
+            )
+        )
+    }
+    return out to colors
+}
+
+/**
+ * The Graph tab. Reads every note once (five columns, no bodies) the first time the
+ * tab is shown and again whenever a note was saved, deleted or restored, then hands
+ * them to [GraphScreen]. Named GraphTab, not GraphPage: the old Home.kt still
+ * declares a GraphPage of its own.
+ */
+@Composable
+internal fun GraphTab(
+    store: Store,
+    folders: List<Folder>,
+    refreshKey: Int,
+    dark: Boolean,
+    bg: Color,
+    fg: Color,
+    muted: Color,
+    active: Boolean,
+    onOpenNote: (Long) -> Unit
+) {
+    var rows by remember { mutableStateOf<List<GraphNote>>(emptyList()) }
+    // which refreshKey the rows above came from: -1 until the first read lands
+    var loadedKey by remember { mutableStateOf(-1) }
+
+    LaunchedEffect(active, refreshKey) {
+        if (!active || loadedKey == refreshKey) return@LaunchedEffect
+        val list = withContext(Dispatchers.IO) {
+            store.awaitWrites()
+            store.graphNotes()
+        }
+        rows = list
+        loadedKey = refreshKey
+    }
+
+    val mapped = remember(rows, folders, dark) { graphViews(rows, folders, dark) }
+    GraphScreen(
+        notes = mapped.first,
+        onOpenNote = onOpenNote,
+        background = bg,
+        text = fg,
+        muted = muted,
+        active = active,
+        folderColors = mapped.second
+    )
+}
