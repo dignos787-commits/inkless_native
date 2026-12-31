@@ -410,8 +410,8 @@ fun GraphScreen(
                     map = it == "Map"
                 }
                 PanelRow(
-                    "Colour", listOf("My colours", "Obsidian"),
-                    if (saved) "My colours" else "Obsidian", pillBg, text, pillEdge
+                    "Colour", listOf("My colours", "Gray"),
+                    if (saved) "My colours" else "Gray", pillBg, text, pillEdge
                 ) { saved = it == "My colours" }
                 Text("\u25a0 folder   \u25cf note", color = muted, fontSize = 12.sp)
             }
