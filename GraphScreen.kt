@@ -266,7 +266,6 @@ private fun buildGraph(
     // a note's id to the dot drawn for it, so a link can find both of its ends
     val byId = HashMap<Long, Node>()
     var mapY = 0f
-    var first: Node? = null
     for (cluster in clusters) {
         val folder = cluster.name
         val list = cluster.items
@@ -303,10 +302,6 @@ private fun buildGraph(
             else if (!map && i > 0) links.add(made[(i - 1) / 4] to node)
         }
         if (map) mapY += height + 26f
-        else if (head != null) {
-            val root = first
-            if (root == null) first = head else links.add(root to head)
-        }
     }
     val noteLinks = ArrayList<Pair<Node, Node>>()
     for ((a, b) in noteLinksIn) {
@@ -615,13 +610,17 @@ fun GraphScreen(
                 else Offset(sin(time * 0.667f + n.x) * 3f, cos(time * 0.556f + n.y) * 3f)
                 return (Offset(n.x, n.y) + sway) * zoom + offset
             }
+            // lines carry weight: a hair at fit zoom, clearly thicker as you come in, and
+            // never so thick that they eat the dots they join
+            val wNote = (0.6f * zoom).coerceIn(0.55f, 2.4f).dp.toPx()
+            val wSpoke = (0.8f * zoom).coerceIn(0.7f, 3f).dp.toPx()
             // note to note: thinner and bluer than a folder's spokes, so the two kinds of
             // line read apart at a glance in all three themes
             for ((a, b) in graph.noteLinks) {
                 val p = at(a)
                 val q = at(b)
                 if (max(p.y, q.y) < 0 || min(p.y, q.y) > this.size.height) continue
-                drawLine(ink.accent.copy(alpha = 0.5f), p, q, 0.6.dp.toPx())
+                drawLine(ink.accent.copy(alpha = 0.5f), p, q, wNote)
             }
             for ((from, to) in graph.links) {
                 val a = at(from)
@@ -631,8 +630,8 @@ fun GraphScreen(
                 if (map) {
                     val mid = (a.x + b.x) / 2
                     val path = Path().apply { moveTo(a.x, a.y); cubicTo(mid, a.y, mid, b.y, b.x, b.y) }
-                    drawPath(path, line, style = Stroke(0.8.dp.toPx()))
-                } else drawLine(line, a, b, 0.8.dp.toPx())
+                    drawPath(path, line, style = Stroke(wSpoke))
+                } else drawLine(line, a, b, wSpoke)
             }
             // shapes first, then names, and a name that would land on one already drawn
             // is left out: zoomed in, every dot owns the same few pixels and unbroken
