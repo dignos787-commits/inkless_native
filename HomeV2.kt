@@ -49,7 +49,6 @@ import kotlinx.coroutines.delay
 
 private var navHidden by mutableStateOf(false)
 private var introDone = false
-private val Blue = Color(0xFF0A84FF)
 private val SORTS = listOf("Last edited", "Date created", "Title A to Z", "Colour")
 // the height of the "Folders" heading above the tiles: the row window is worked out
 // from where the block sits in the list, so this has to be a known height
@@ -78,6 +77,7 @@ private fun Line(d: String, tint: Color, size: Int = 20, width: Float = 2f) {
 @OptIn(ExperimentalTextApi::class)
 @Composable
 private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted: Color, surface: Color) {
+    val accent = LocalInk.current.accent
     val intro = remember { Animatable(if (introDone) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (!introDone) delay(350) // let the app finish opening first
@@ -108,7 +108,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
                     val x = -w + (size.width + w) * (p - 0.4f) / 0.6f
                     drawRect(
                         Brush.horizontalGradient(
-                            listOf(Color.Transparent, Blue.copy(alpha = 0.22f), Color.Transparent),
+                            listOf(Color.Transparent, accent.copy(alpha = 0.22f), Color.Transparent),
                             startX = x, endX = x + w
                         )
                     )
@@ -124,7 +124,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, fg: Color, muted
             onValueChange = onQuery,
             singleLine = true,
             textStyle = TextStyle(color = fg, fontSize = 16.sp),
-            cursorBrush = SolidColor(Blue),
+            cursorBrush = SolidColor(accent),
             modifier = Modifier.weight(1f),
             decorationBox = { field ->
                 if (query.isEmpty()) {
@@ -193,7 +193,7 @@ private fun ShowMoreButton(label: String, onClick: () -> Unit) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onClick() }.padding(8.dp),
         contentAlignment = Alignment.Center
-    ) { Text(label, color = Blue, fontSize = 13.sp) }
+    ) { Text(label, color = LocalInk.current.accent, fontSize = 13.sp) }
 }
 
 // the folded folders block: the heading, the two and a bit rows it is tall, the fade
@@ -255,12 +255,12 @@ private fun IconMenu(label: String, icon: String, items: List<String>, selected:
                 .semantics { contentDescription = label }
                 .clickable { open = true },
             contentAlignment = Alignment.Center
-        ) { Line(icon, Blue, 19) }
+        ) { Line(icon, LocalInk.current.accent, 19) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             items.forEachIndexed { i, name ->
                 DropdownMenuItem(
                     text = { Text(name) },
-                    trailingIcon = { if (i == selected) Text("✓", color = Blue) },
+                    trailingIcon = { if (i == selected) Text("✓", color = LocalInk.current.accent) },
                     onClick = { onPick(i); open = false }
                 )
             }
@@ -270,9 +270,8 @@ private fun IconMenu(label: String, icon: String, items: List<String>, selected:
 
 @Composable
 private fun NoteTile(c: Card, view: Int, dark: Boolean, fg: Color, onOpen: () -> Unit) {
-    val bg = if (c.note.color in 1..6) {
-        if (dark) PaletteDark[c.note.color - 1] else PaletteLight[c.note.color - 1]
-    } else if (dark) Color(0xFF1C1D22) else Color.White
+    val ink = LocalInk.current
+    val bg = if (c.note.color in 1..6) ink.palette[c.note.color - 1] else ink.card
     val box = if (view == 0) Modifier.aspectRatio(1f) else Modifier
     Column(
         Modifier.fillMaxWidth().then(box).clip(RoundedCornerShape(22.dp)).background(bg)
@@ -319,7 +318,7 @@ internal fun HomeV2(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
     var view by remember { mutableStateOf(prefs.getInt("view", 0)) }
-    val surface = if (dark) Color(0xFF1C1D22) else Color.White
+    val surface = LocalInk.current.surface
     // the folders block: folded it is one item, open it is one item per row. Whether it
     // was left open is remembered, so the home page comes back the way it was left
     var foldersOpen by remember { mutableStateOf(prefs.getBoolean("folders_open", false)) }
@@ -428,7 +427,7 @@ internal fun HomeV2(
                 if (loadingMore) {
                     item(key = "loading", contentType = "loading", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(22.dp), color = Blue, strokeWidth = 2.dp)
+                            CircularProgressIndicator(Modifier.size(22.dp), color = LocalInk.current.accent, strokeWidth = 2.dp)
                         }
                     }
                 }
@@ -467,11 +466,11 @@ internal fun BottomChrome(tab: Int, onTab: (Int) -> Unit, dark: Boolean, onAdd: 
                     .size(58.dp)
                     .shadow(4.dp, shape)
                     .clip(shape)
-                    .background(Color(0xFF2F7CF0))
+                    .background(LocalInk.current.fab)
                     .semantics { contentDescription = "New note" }
                     .clickable { onAdd() },
                 contentAlignment = Alignment.Center
-            ) { Line(I_PLUS, Color.White, 26) }
+            ) { Line(I_PLUS, LocalInk.current.ring, 26) }
         }
     }
 }
