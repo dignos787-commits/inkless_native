@@ -30,9 +30,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @Composable
 internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
- val barColor = if (dark) Color(0xFF1C1D22) else Color(0xFFFDFDFE)
- val markColor = if (dark) Color(0xFF34363D) else Color(0xFFE9E9EE)
- val off = if (dark) Color(0xFFE6E8EE) else Color(0xFF12141A)
+ val ink = LocalInk.current
+ val barColor = ink.navBar
+ val markColor = ink.navMark
+ val off = ink.navOff
  // The tab he just tapped, taken from the same frame. The pager only reports its new
  // page halfway through its own slide, so waiting for it made the bubble look late on
  // every tap. Cleared the moment the pager gets there, or if it never does.
@@ -136,7 +137,7 @@ internal fun LiquidNavBar(tab: Int, onTab: (Int) -> Unit, dark: Boolean) {
   else Modifier
  ),
  contentAlignment = Alignment.Center
- ) { GraphMark(Color(0xFF0A84FF)) }
+ ) { GraphMark(LocalInk.current.accent) }
  }
 }
 
@@ -152,7 +153,7 @@ private fun NavRow(tab: Int, off: Color, modifier: Modifier) {
 
  Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
  for (i in 0 until 4) {
- val tint by animateColorAsState(if (tab == i) Color(0xFF0A84FF) else off, tween(170, easing = LinearOutSlowInEasing))
+ val tint by animateColorAsState(if (tab == i) LocalInk.current.accent else off, tween(170, easing = LinearOutSlowInEasing))
  Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
  Canvas(Modifier.size(27.dp)) {
  scale(size.width / 24f, pivot = Offset.Zero) {
