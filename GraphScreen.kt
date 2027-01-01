@@ -101,6 +101,9 @@ data class GraphNoteView(
     // was last saved. The graph orders by created, newest first.
     val created: Long = 0L,
     val updated: Long = 0L,
+    // true when this note is an end of at least one note to note link. The graph draws
+    // every such note whatever the budget, so both ends of a line are always on screen.
+    val linked: Boolean = false,
     val color: Color? = null
 )
 
@@ -110,6 +113,10 @@ private const val NO_FOLDER = "No folder"
 // groups of equal size
 private const val LIMIT = 700
 private const val MAX_GROUPS = 100
+// how many linked notes may be drawn on top of the budget. Links are made by hand, so
+// this is a guard against a collection where every note is linked, not a limit he will
+// ever reach; past it the picture says what it is drawing.
+private const val PROMOTE_MAX = 700
 
 
 // the three switches are remembered in the app's own UI preferences, the same file the
@@ -145,7 +152,12 @@ private class Node(
     val item: Item? = null
 )
 
-private class Graph(val nodes: List<Node>, val links: List<Pair<Node, Node>>)
+// `links` are the folder spokes, `noteLinks` the note to note lines
+private class Graph(
+    val nodes: List<Node>,
+    val links: List<Pair<Node, Node>>,
+    val noteLinks: List<Pair<Node, Node>> = emptyList()
+)
 
 /**
  * A one-finger drag pans the picture only when the picture is bigger than the page in
@@ -203,6 +215,23 @@ private fun clustersFor(
         val key = if (note.folderId == 0L || !heads.containsKey(note.folderId)) UNFILED else note.folderId
         found.getOrPut(key) { ArrayList() }.add(Item(note.title, note))
     }
+    // A note that has a link is drawn even when it is old enough to have folded into a
+    // "+ N notes" node: the two ends of a link have to be on screen together or the line
+    // between them joins nothing. A promoted note goes into its own folder's ring, the
+    // same ring it would sit in anyway, and it keeps its place in its group's count.
+    if (groups > 0) {
+        var extra = 0
+        var i = from + shown
+        while (i < to && extra < PROMOTE_MAX) {
+            val note = notes[i]
+            if (note.linked) {
+                val key = if (note.folderId == 0L || !heads.containsKey(note.folderId)) UNFILED else note.folderId
+                found.getOrPut(key) { ArrayList() }.add(Item(note.title, note))
+                extra++
+            }
+            i++
+        }
+    }
     if (groups > 0) {
         val rest = n - shown
         val list = found.getOrPut(GROUPS) { ArrayList() }
@@ -228,11 +257,14 @@ private fun folderColorOf(folder: String, known: Map<String, Color>): Color {
 private fun buildGraph(
     clusters: List<Cluster>, map: Boolean, show: String, saved: Boolean,
     folderColors: Map<String, Color>, tall: Float,
-    headGrey: Color, noteGrey: Color
+    headGrey: Color, noteGrey: Color,
+    noteLinksIn: List<Pair<Long, Long>>
 ): Graph {
     val nodes = ArrayList<Node>()
     val links = ArrayList<Pair<Node, Node>>()
     val placed = ArrayList<Triple<Float, Float, Float>>()
+    // a note's id to the dot drawn for it, so a link can find both of its ends
+    val byId = HashMap<Long, Node>()
     var mapY = 0f
     var first: Node? = null
     for (cluster in clusters) {
@@ -266,6 +298,7 @@ private fun buildGraph(
             else Node(x + d * cos(q), y + d * sin(q), item.label, noteColor(item), false, item)
             nodes.add(node)
             made.add(node)
+            item.note?.let { byId[it.id] = node }
             if (head != null) links.add(head to node)
             else if (!map && i > 0) links.add(made[(i - 1) / 4] to node)
         }
@@ -275,7 +308,13 @@ private fun buildGraph(
             if (root == null) first = head else links.add(root to head)
         }
     }
-    return Graph(nodes, links)
+    val noteLinks = ArrayList<Pair<Node, Node>>()
+    for ((a, b) in noteLinksIn) {
+        val na = byId[a] ?: continue
+        val nb = byId[b] ?: continue
+        noteLinks.add(na to nb)
+    }
+    return Graph(nodes, links, noteLinks)
 }
 
 // One built layout, kept between compositions: coming back to the tab draws the picture
@@ -293,6 +332,7 @@ private class Built(
     val tall: Float,
     val headGrey: Color,
     val noteGrey: Color,
+    val linkPairs: List<Pair<Long, Long>>,
     val graph: Graph
 )
 
@@ -311,15 +351,23 @@ private fun builtGraph(
     folderColors: Map<String, Color>,
     tall: Float,
     headGrey: Color,
-    noteGrey: Color
+    noteGrey: Color,
+    linkPairs: List<Pair<Long, Long>>
 ): Graph {
     val c = LayoutCache.last
     if (c != null && c.notes === notes && c.from == from && c.to == to && c.folders === folders &&
         c.map == map && c.show == show && c.saved == saved && c.folderColors === folderColors &&
-        c.tall == tall && c.headGrey == headGrey && c.noteGrey == noteGrey
+        c.tall == tall && c.headGrey == headGrey && c.noteGrey == noteGrey &&
+        c.linkPairs === linkPairs
     ) return c.graph
-    val g = buildGraph(clustersFor(notes, from, to, folders), map, show, saved, folderColors, tall, headGrey, noteGrey)
-    LayoutCache.last = Built(notes, from, to, folders, map, show, saved, folderColors, tall, headGrey, noteGrey, g)
+    val g = buildGraph(
+        clustersFor(notes, from, to, folders), map, show, saved, folderColors, tall,
+        headGrey, noteGrey, linkPairs
+    )
+    LayoutCache.last = Built(
+        notes, from, to, folders, map, show, saved, folderColors, tall, headGrey, noteGrey,
+        linkPairs, g
+    )
     return g
 }
 
@@ -388,7 +436,9 @@ fun GraphScreen(
     modifier: Modifier = Modifier,
     folderColors: Map<String, Color> = emptyMap(),
     // every folder in the app, so a folder with no notes still gets its square
-    folders: List<Folder> = emptyList()
+    folders: List<Folder> = emptyList(),
+    // note to note links, as pairs of note ids
+    links: List<Pair<Long, Long>> = emptyList()
 ) {
     // Show, Style and Colour are read back from the app's UI preferences, so the graph
     // opens the way he last left it
@@ -417,8 +467,11 @@ fun GraphScreen(
     val tall = if (size.width > 0) (size.height.toFloat() / size.width).coerceIn(1f, 2f) else 1.6f
     val headGrey = text.copy(alpha = 0.85f)
     val noteGrey = muted
-    val graph = remember(notes, range, folders, map, show, saved, folderColors, tall, headGrey, noteGrey) {
-        builtGraph(notes, range.first, range.second, folders, map, show, saved, folderColors, tall, headGrey, noteGrey)
+    val graph = remember(notes, range, folders, map, show, saved, folderColors, tall, headGrey, noteGrey, links) {
+        builtGraph(
+            notes, range.first, range.second, folders, map, show, saved, folderColors, tall,
+            headGrey, noteGrey, links
+        )
     }
     // the gesture handler below is started once and never restarted, so it reads the
     // picture through this holder instead of the value captured on the first frame
@@ -466,7 +519,9 @@ fun GraphScreen(
 
     val shownItems = graph.nodes.count { it.item != null }
     val totalNotes = range.second - range.first
-    val info = "${countText(shownItems)} items on screen \u00b7 ${countText(totalNotes)} notes here"
+    val linkCount = graph.noteLinks.size
+    val info = "${countText(shownItems)} items on screen \u00b7 ${countText(totalNotes)} notes here" +
+        if (linkCount > 0) " \u00b7 ${countText(linkCount)} links" else ""
 
     Box(modifier.fillMaxSize().background(background)) {
         Canvas(
@@ -559,6 +614,14 @@ fun GraphScreen(
                 val sway = if (map) Offset.Zero
                 else Offset(sin(time * 0.667f + n.x) * 3f, cos(time * 0.556f + n.y) * 3f)
                 return (Offset(n.x, n.y) + sway) * zoom + offset
+            }
+            // note to note: thinner and bluer than a folder's spokes, so the two kinds of
+            // line read apart at a glance in all three themes
+            for ((a, b) in graph.noteLinks) {
+                val p = at(a)
+                val q = at(b)
+                if (max(p.y, q.y) < 0 || min(p.y, q.y) > this.size.height) continue
+                drawLine(ink.accent.copy(alpha = 0.5f), p, q, 0.6.dp.toPx())
             }
             for ((from, to) in graph.links) {
                 val a = at(from)
@@ -657,7 +720,8 @@ fun GraphScreen(
 private fun graphViews(
     rows: List<GraphNote>,
     folders: List<Folder>,
-    dark: Boolean
+    dark: Boolean,
+    linkedIds: Set<Long>
 ): Pair<List<GraphNoteView>, Map<String, Color>> {
     val names = HashMap<Long, String>(folders.size * 2)
     val colors = HashMap<String, Color>(folders.size * 2)
@@ -681,6 +745,7 @@ private fun graphViews(
                 folderId = n.folderId,
                 created = n.id,
                 updated = n.updated,
+                linked = linkedIds.contains(n.id),
                 // the same six hues the cards use, taken from the set that reads as a
                 // small dot on this background: the light set on the dark theme, the
                 // dark set on the light theme
@@ -702,17 +767,39 @@ private fun graphViews(
 // hundred thousand notes are held once, not twice.
 internal class GraphData(
     val views: List<GraphNoteView>,
-    val folderColors: Map<String, Color>
+    val folderColors: Map<String, Color>,
+    // the note to note links, both ends of each known to exist
+    val links: List<Pair<Long, Long>> = emptyList()
 )
+
+// A link is added or removed in the editor without changing a single field of the note,
+// so nothing the graph watches would move and it would keep drawing the lines it read
+// last time. The editor bumps this after every change; the graph watches it.
+internal object LinkRev {
+    var rev by mutableStateOf(0)
+    fun bump() { rev += 1 }
+}
+
+// what a built graph depends on, so a second visit does not start the same read
+private class GraphKey(val key: Int, val folders: Int, val dark: Boolean, val rev: Int) {
+    override fun equals(other: Any?): Boolean =
+        other is GraphKey && other.key == key && other.folders == folders &&
+            other.dark == dark && other.rev == rev
+
+    override fun hashCode(): Int =
+        ((key * 31 + folders) * 31 + (if (dark) 1 else 0)) * 31 + rev
+}
 
 internal object GraphWarm {
     var data by mutableStateOf<GraphData?>(null)
     var key by mutableStateOf(Int.MIN_VALUE)
     var folders by mutableStateOf(Int.MIN_VALUE)
     var dark by mutableStateOf<Boolean?>(null)
+    var rev by mutableStateOf(Int.MIN_VALUE)
 
-    fun matches(key: Int, folders: Int, dark: Boolean): Boolean =
-        data != null && this.key == key && this.folders == folders && this.dark == dark
+    fun matches(key: Int, folders: Int, dark: Boolean, rev: Int): Boolean =
+        data != null && this.key == key && this.folders == folders && this.dark == dark &&
+            this.rev == rev
 
     // The build runs here, not in the tab's own composition: leaving the graph while the
     // first read is still going must not throw that work away and pay for it again on
@@ -720,13 +807,13 @@ internal object GraphWarm {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
     // the keys of the build in flight, so a second visit does not start the same read
-    private var running: Triple<Int, Int, Boolean>? = null
+    private var running: GraphKey? = null
 
     /** Reads and maps every note once, unless exactly this set is already in memory. */
-    fun build(store: Store, refreshKey: Int, folders: List<Folder>, dark: Boolean) {
+    fun build(store: Store, refreshKey: Int, folders: List<Folder>, dark: Boolean, rev: Int) {
         val fk = foldersKey(folders)
-        if (matches(refreshKey, fk, dark)) return
-        val want = Triple(refreshKey, fk, dark)
+        if (matches(refreshKey, fk, dark, rev)) return
+        val want = GraphKey(refreshKey, fk, dark, rev)
         // the same read is already on its way
         if (job?.isActive == true && running == want) return
         // the notes, the folders or the theme changed again: the older read is of no use
@@ -738,6 +825,7 @@ internal object GraphWarm {
                 this@GraphWarm.key = refreshKey
                 this@GraphWarm.folders = fk
                 this@GraphWarm.dark = dark
+                this@GraphWarm.rev = rev
                 data = built
             } finally {
                 if (running == want) running = null
@@ -763,8 +851,21 @@ internal fun foldersKey(folders: List<Folder>): Int {
 internal fun buildGraphData(store: Store, folders: List<Folder>, dark: Boolean): GraphData {
     store.awaitWrites()
     val rows = store.graphNotes()
-    val mapped = graphViews(rows, folders, dark)
-    return GraphData(mapped.first, mapped.second)
+    val pairs = store.allLinks()
+    // a link to a note that is no longer here is nothing to draw, and a note is only
+    // "linked" while the note at the other end still exists
+    val known = HashSet<Long>(rows.size * 2)
+    for (r in rows) known.add(r.id)
+    val linked = HashSet<Long>()
+    val kept = ArrayList<Pair<Long, Long>>(pairs.size)
+    for ((a, b) in pairs) {
+        if (!known.contains(a) || !known.contains(b)) continue
+        linked.add(a)
+        linked.add(b)
+        kept.add(a to b)
+    }
+    val mapped = graphViews(rows, folders, dark, linked)
+    return GraphData(mapped.first, mapped.second, kept)
 }
 
 // The data the page draws: what is already in memory, and a background read when that
@@ -783,9 +884,10 @@ private fun graphData(
     shown: Boolean
 ): GraphData? {
     val fk = foldersKey(folders)
-    LaunchedEffect(refreshKey, fk, dark, shown) {
+    val rev = LinkRev.rev
+    LaunchedEffect(refreshKey, fk, dark, shown, rev) {
         if (!shown) return@LaunchedEffect
-        GraphWarm.build(store, refreshKey, folders.toList(), dark)
+        GraphWarm.build(store, refreshKey, folders.toList(), dark, rev)
     }
     // the picture that is in memory is always the one to draw: after a theme change its
     // dots are briefly the old shade, which beats a blank canvas until the rebuild lands
@@ -819,6 +921,7 @@ internal fun GraphTab(
         muted = muted,
         active = active,
         folderColors = data?.folderColors ?: emptyMap(),
-        folders = folders
+        folders = folders,
+        links = data?.links ?: emptyList()
     )
 }
