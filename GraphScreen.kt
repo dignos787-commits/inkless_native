@@ -99,7 +99,6 @@ private const val NO_FOLDER = "No folder"
 private const val LIMIT = 700
 private const val MAX_GROUPS = 100
 
-private val GRAPH_ACCENT = Color(0xFF0A84FF)
 
 // the three switches are remembered in the app's own UI preferences, the same file the
 // sort order is kept in
@@ -281,8 +280,8 @@ private fun Pill(
     Box(
         modifier
             .clip(shape)
-            .background(if (on) GRAPH_ACCENT.copy(alpha = 0.30f) else bg)
-            .border(1.dp, if (on) GRAPH_ACCENT else edge, shape)
+            .background(if (on) LocalInk.current.accent.copy(alpha = 0.30f) else bg)
+            .border(1.dp, if (on) LocalInk.current.accent else edge, shape)
             .clickable { onClick() }
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
@@ -349,8 +348,12 @@ fun GraphScreen(
     var offset by remember { mutableStateOf(Offset.Zero) }
     var time by remember { mutableStateOf(0f) }
     var fitCount by remember { mutableStateOf(0) }
-    val stack = remember(notes) { mutableStateListOf<Pair<Int, Int>>() }
-    val range = stack.lastOrNull() ?: (0 to notes.size)
+    // not keyed on the notes list: if that identity ever changed the drill-in stack
+    // would be thrown away the moment it was pushed, and a tapped group would look
+    // like it did nothing
+    val stack = remember { mutableStateListOf<Pair<Int, Int>>() }
+    val pushed = stack.lastOrNull()
+    val range = if (pushed != null && pushed.second <= notes.size) pushed else (0 to notes.size)
     val tall = if (size.width > 0) (size.height.toFloat() / size.width).coerceIn(1f, 2f) else 1.6f
     val headGrey = text.copy(alpha = 0.85f)
     val noteGrey = muted
@@ -362,12 +365,12 @@ fun GraphScreen(
     val liveGraph = rememberUpdatedState(graph)
     val measurer = rememberTextMeasurer(cacheSize = 512)
 
-    // the pills are judged from the page behind them, not from the text colour: on the
-    // dark page they are a dark surface with light labels, and the other way round
-    val darkPage = background.luminance() < 0.5f
-    val pillBg = if (darkPage) Color(0xFF1D212D) else Color(0xFFEDEDF2)
-    val pillEdge = if (darkPage) Color(0xFF333A4D) else Color(0xFFD2D2DA)
-    val panelBg = if (darkPage) Color(0xFF151822) else Color(0xFFF6F6F9)
+    // the pills and the panel are the theme's own surfaces, so they sit on the page in
+    // all three looks instead of in the two this page was built for
+    val ink = LocalInk.current
+    val pillBg = ink.graphPill
+    val pillEdge = ink.graphEdge
+    val panelBg = ink.graphPanel
 
     fun fit() {
         if (size == IntSize.Zero || graph.nodes.isEmpty()) return
@@ -419,12 +422,19 @@ fun GraphScreen(
                 // unconsumed and the pager next door turns it into a tab change.
                 .pointerInput(Unit) {
                     fun tapAt(at: Offset) {
-                        panel = false
+                        // the pill row lives in the top strip; a press there is the pill's
+                        if (at.y < 64.dp.toPx()) return
+                        // an open panel closes on the next press anywhere, and that press
+                        // is spent closing it rather than opening something underneath
+                        if (panel) { panel = false; return }
                         val g = liveGraph.value
                         val hit = g.nodes
                             .filter { it.item != null }
                             .minByOrNull { (Offset(it.x, it.y) * zoom + offset - at).getDistance() }
-                        if (hit != null && (Offset(hit.x, hit.y) * zoom + offset - at).getDistance() < 18.dp.toPx()) {
+                            ?: return
+                        val base = if (hit.isFolder) 8f else if (hit.item?.group != null) 6.5f else 4.5f
+                        val reach = max(18.dp.toPx(), max(1.5f, base * zoom))
+                        if ((Offset(hit.x, hit.y) * zoom + offset - at).getDistance() < reach) {
                             val group = hit.item?.group
                             if (group != null) stack.add(group) else hit.item?.note?.let { onOpenNote(it.id) }
                         }
@@ -433,7 +443,7 @@ fun GraphScreen(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         // a pill drawn over the picture took this press, so it is not a tap
                         // on the picture
-                        var tap = !down.isConsumed
+                        var tap = true
                         var pinching = false
                         var dragged = false
                         var mine = false
