@@ -28,8 +28,10 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,11 +46,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -127,6 +131,8 @@ private const val TREE_PREFS = "inkless_tree"
 private const val KEY_SHOW = "graph_show"
 private const val KEY_MAP = "graph_map"
 private const val KEY_SAVED = "graph_saved"
+// the one colour the quiet look paints every dot in, kept as an ARGB int, 0 for the default
+private const val KEY_MONO = "graph_mono"
 
 private class Item(
     val label: String,
@@ -146,8 +152,8 @@ private const val UNFILED = Long.MIN_VALUE
 private const val GROUPS = Long.MIN_VALUE + 1
 
 private class Node(
-    val x: Float,
-    val y: Float,
+    var x: Float,
+    var y: Float,
     val label: String,
     val color: Color,
     val isFolder: Boolean,
@@ -256,6 +262,149 @@ private fun folderColorOf(folder: String, known: Map<String, Color>): Color {
     return FolderLight[((folder.hashCode() % n) + n) % n]
 }
 
+/**
+ * Settles the picture the way a force layout does: every point pushes the points around
+ * it away, every line pulls its two ends to its own length, and the whole thing is let
+ * go for a few hundred rounds. Related things end up near each other, so the lines stay
+ * short and nothing crosses the page, which is what makes a graph read as calm instead
+ * of a web. It runs on the finished positions, so the picture never jumps about from
+ * nothing: it starts from the spiral and relaxes from there.
+ *
+ * The cost is bounded: the push is only between points close enough to matter, found
+ * through a grid, so a round is linear in the number of points rather than quadratic.
+ */
+private fun settle(nodes: List<Node>, links: List<Pair<Node, Node>>, noteLinks: List<Pair<Node, Node>>) {
+    val n = nodes.size
+    if (n < 4) return
+    val index = HashMap<Node, Int>(n * 2)
+    for (i in 0 until n) index[nodes[i]] = i
+    // a folder's own square, a note, and a "+ N notes" group are all different sizes, and
+    // two points that belong to different folders are pushed further apart than two in
+    // the same one, so a folder reads as one island and not as a smear into its neighbour
+    val radius = FloatArray(n)
+    val group = IntArray(n)
+    val groups = HashMap<String, Int>(64)
+    for (i in 0 until n) {
+        val node = nodes[i]
+        radius[i] = if (node.isFolder) 8f else if (node.item?.group != null) 6.5f else 4.5f
+        val key = if (node.isFolder) node.label else node.item?.note?.folder ?: node.label
+        val known = groups[key]
+        group[i] = known ?: groups.size.also { groups[key] = it }
+    }
+    val cap = links.size + noteLinks.size
+    val ea = IntArray(cap)
+    val eb = IntArray(cap)
+    val er = FloatArray(cap)
+    val ek = FloatArray(cap)
+    var m = 0
+    fun join(a: Node, b: Node) {
+        if (m >= cap) return
+        val ia = index[a] ?: return
+        val ib = index[b] ?: return
+        if (ia == ib) return
+        // a spoke holds a note to its folder tightly, a folder holds its subfolder at a
+        // distance, and a note link pulls two notes together without fusing them
+        if (a.isFolder && b.isFolder) { er[m] = 150f; ek[m] = 0.03f }
+        else if (a.isFolder != b.isFolder) { er[m] = 32f; ek[m] = 0.12f }
+        else { er[m] = 72f; ek[m] = 0.07f }
+        ea[m] = ia; eb[m] = ib; m++
+    }
+    for ((a, b) in links) join(a, b)
+    for ((a, b) in noteLinks) join(a, b)
+    val dx = FloatArray(n)
+    val dy = FloatArray(n)
+    val next = IntArray(n)
+    var heads = IntArray(0)
+    val cell = 48f
+    val rounds = 300
+    for (round in 0 until rounds) {
+        java.util.Arrays.fill(dx, 0f)
+        java.util.Arrays.fill(dy, 0f)
+        for (e in 0 until m) {
+            val i = ea[e]
+            val j = eb[e]
+            var vx = nodes[j].x - nodes[i].x
+            var vy = nodes[j].y - nodes[i].y
+            var d = kotlin.math.sqrt(vx * vx + vy * vy)
+            if (d < 0.01f) { vx = 0.01f; vy = 0f; d = 0.01f }
+            val f = (d - er[e]) * ek[e] * 0.5f
+            val ux = vx / d
+            val uy = vy / d
+            dx[i] += ux * f; dy[i] += uy * f
+            dx[j] -= ux * f; dy[j] -= uy * f
+        }
+        // push apart, but only between points that share a cell or sit in the cell next
+        // to it: two points far enough apart not to touch never need to be measured
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (i in 0 until n) {
+            val p = nodes[i]
+            if (p.x < minX) minX = p.x
+            if (p.x > maxX) maxX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.y > maxY) maxY = p.y
+        }
+        val cols = (((maxX - minX) / cell).toInt() + 3).coerceIn(1, 400)
+        val rows = (((maxY - minY) / cell).toInt() + 3).coerceIn(1, 400)
+        if (heads.size != cols * rows) heads = IntArray(cols * rows)
+        java.util.Arrays.fill(heads, -1)
+        for (i in 0 until n) {
+            val cx = ((nodes[i].x - minX) / cell).toInt().coerceIn(0, cols - 1)
+            val cy = ((nodes[i].y - minY) / cell).toInt().coerceIn(0, rows - 1)
+            val c = cy * cols + cx
+            next[i] = heads[c]
+            heads[c] = i
+        }
+        for (i in 0 until n) {
+            val node = nodes[i]
+            val cx = ((node.x - minX) / cell).toInt().coerceIn(0, cols - 1)
+            val cy = ((node.y - minY) / cell).toInt().coerceIn(0, rows - 1)
+            for (gx in cx - 1..cx + 1) {
+                if (gx < 0 || gx >= cols) continue
+                for (gy in cy - 1..cy + 1) {
+                    if (gy < 0 || gy >= rows) continue
+                    var j = heads[gy * cols + gx]
+                    while (j >= 0) {
+                        if (j > i) {
+                            val other = nodes[j]
+                            var vx = other.x - node.x
+                            var vy = other.y - node.y
+                            var d = kotlin.math.sqrt(vx * vx + vy * vy)
+                            val reach = radius[i] + radius[j] + if (group[i] == group[j]) 24f else 48f
+                            if (d < reach) {
+                                if (d < 0.01f) { vx = 0.01f; vy = 0f; d = 0.01f }
+                                val f = (reach - d) * 0.62f
+                                val ux = vx / d
+                                val uy = vy / d
+                                dx[i] -= ux * f; dy[i] -= uy * f
+                                dx[j] += ux * f; dy[j] += uy * f
+                            }
+                        }
+                        j = next[j]
+                    }
+                }
+            }
+        }
+        // a step that shrinks as it settles, so the last rounds tidy rather than shove
+        val step = max(2f, 9f * (1f - round.toFloat() / rounds))
+        for (i in 0 until n) {
+            val len = kotlin.math.sqrt(dx[i] * dx[i] + dy[i] * dy[i])
+            if (len < 0.0001f) continue
+            val s = min(len, step) / len
+            nodes[i].x += dx[i] * s
+            nodes[i].y += dy[i] * s
+        }
+    }
+    var mx = 0f
+    var my = 0f
+    for (node in nodes) { mx += node.x; my += node.y }
+    mx /= n
+    my /= n
+    for (node in nodes) { node.x -= mx; node.y -= my }
+}
+
 private fun buildGraph(
     clusters: List<Cluster>, map: Boolean, show: String, saved: Boolean,
     folderColors: Map<String, Color>, tall: Float,
@@ -323,6 +472,8 @@ private fun buildGraph(
         val nb = byId[b] ?: continue
         noteLinks.add(na to nb)
     }
+    // the Map style is a tidy list, not a picture, so it is left as it is
+    if (!map) settle(nodes, links, noteLinks)
     return Graph(nodes, links, noteLinks)
 }
 
@@ -406,6 +557,14 @@ private fun Pill(
     }
 }
 
+// the colours the quiet look can be painted in: one colour for every dot, the way the
+// reference app draws its graph, and he picks which one
+private val MonoChoices = listOf(
+    Color(0xFFE6E7EA), Color(0xFFB9BEC6), Color(0xFF7FB2E5), Color(0xFF6FD3A8),
+    Color(0xFF63C7D6), Color(0xFF9C8FE8), Color(0xFFE0A45E), Color(0xFFE07A7A),
+    Color(0xFFD98FC0), Color(0xFFD6C765)
+)
+
 // one labelled row of the options panel
 @Composable
 private fun PanelRow(
@@ -460,9 +619,11 @@ fun GraphScreen(
     var show by remember { mutableStateOf(prefs.getString(KEY_SHOW, "Both") ?: "Both") }
     var map by remember { mutableStateOf(prefs.getBoolean(KEY_MAP, false)) }
     var saved by remember { mutableStateOf(prefs.getBoolean(KEY_SAVED, true)) }
+    var monoArgb by remember { mutableStateOf(prefs.getInt(KEY_MONO, 0)) }
     fun setShow(v: String) { show = v; prefs.edit().putString(KEY_SHOW, v).apply() }
     fun setMap(v: Boolean) { map = v; prefs.edit().putBoolean(KEY_MAP, v).apply() }
     fun setSaved(v: Boolean) { saved = v; prefs.edit().putBoolean(KEY_SAVED, v).apply() }
+    fun setMono(v: Int) { monoArgb = v; prefs.edit().putInt(KEY_MONO, v).apply() }
     var panel by remember { mutableStateOf(false) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableStateOf(1f) }
@@ -476,8 +637,9 @@ fun GraphScreen(
     val pushed = stack.lastOrNull()
     val range = if (pushed != null && pushed.second <= notes.size) pushed else (0 to notes.size)
     val tall = if (size.width > 0) (size.height.toFloat() / size.width).coerceIn(1f, 2f) else 1.6f
-    val headGrey = text.copy(alpha = 0.85f)
-    val noteGrey = muted
+    // the quiet look uses the colour he picked, and falls back to the theme's own grey
+    val headGrey = if (monoArgb != 0) Color(monoArgb) else text.copy(alpha = 0.85f)
+    val noteGrey = if (monoArgb != 0) Color(monoArgb) else muted
     // which folder sits inside which, read the same way the Folders page reads it
     val parents = remember(folders, folders.size) {
         val out = HashMap<Long, Long>(folders.size * 2)
@@ -648,11 +810,15 @@ fun GraphScreen(
                 if (max(p.y, q.y) < 0 || min(p.y, q.y) > this.size.height) continue
                 drawLine(ink.accent.copy(alpha = 0.5f), p, q, wNote)
             }
-            for ((from, to) in graph.links) {
+            // a folder's spokes are what a zoomed-in picture is for. At fit zoom they
+            // turn into a starburst over everything, so they fade out and the page keeps
+            // only the dots and the links between them
+            val spokeFade = if (map) 1f else ((zoom - 0.5f) / 0.45f).coerceIn(0f, 1f)
+            if (spokeFade > 0.02f) for ((from, to) in graph.links) {
                 val a = at(from)
                 val b = at(to)
                 if (max(a.y, b.y) < 0 || min(a.y, b.y) > this.size.height) continue
-                val line = to.color.copy(alpha = 0.33f)
+                val line = to.color.copy(alpha = 0.33f * spokeFade)
                 if (map) {
                     val mid = (a.x + b.x) / 2
                     val path = Path().apply { moveTo(a.x, a.y); cubicTo(mid, a.y, mid, b.y, b.x, b.y) }
@@ -668,8 +834,12 @@ fun GraphScreen(
                 val base = if (map) (if (n.isFolder) 5f else if (n.item?.group != null) 6f else 4f)
                 else (if (n.isFolder) 8f else if (n.item?.group != null) 6.5f else 4.5f)
                 val r = max(1.5f, base * zoom)
-                if (n.isFolder) drawRect(n.color, p - Offset(r, r), Size(r * 2f, r * 2f))
-                else drawCircle(n.color, r, p)
+                // a folder's square with soft corners: still a folder at a glance, and
+                // no longer the one hard shape on a page of round dots
+                if (n.isFolder) drawRoundRect(
+                    n.color, p - Offset(r, r), Size(r * 2f, r * 2f),
+                    cornerRadius = CornerRadius(r * 0.6f)
+                ) else drawCircle(n.color, r, p)
             }
             val boxes = ArrayList<Rect>(256)
             fun place(n: Node) {
@@ -723,9 +893,36 @@ fun GraphScreen(
                     setMap(it == "Map")
                 }
                 PanelRow(
-                    "Colour", listOf("My colours", "Gray"),
-                    if (saved) "My colours" else "Gray", pillBg, text, pillEdge
-                ) { setSaved(it == "My colours") }
+                    "Colour", listOf("Default", "Gray"),
+                    if (saved) "Default" else "Gray", pillBg, text, pillEdge
+                ) { setSaved(it == "Default") }
+                if (!saved) {
+                    // the quiet look in whatever colour he wants, so the graph can be
+                    // painted like the reference app or in a colour of his own
+                    Text("Dot colour", color = text.copy(alpha = 0.75f), fontSize = 12.sp)
+                    Row(
+                        Modifier
+                            .padding(top = 6.dp, bottom = 10.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        val now = if (monoArgb != 0) Color(monoArgb) else muted
+                        for (c in MonoChoices) {
+                            Box(
+                                Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
+                                    .border(
+                                        if (c == now) 2.dp else 1.dp,
+                                        if (c == now) text else pillEdge,
+                                        CircleShape
+                                    )
+                                    .clickable { setMono(c.toArgb()) }
+                            )
+                        }
+                    }
+                }
                 Text("\u25a0 folder   \u25cf note", color = muted, fontSize = 12.sp)
             }
         }
