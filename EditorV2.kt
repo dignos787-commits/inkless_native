@@ -214,11 +214,12 @@ internal fun NoteEditorV2(
         if (!blank() && changed()) store.upsert(note())
     }
 
-    val blue = Color(0xFF0A84FF)
-    val surface = if (dark) Color(0xFF1C1D22) else Color.White
-    val chosen = if (dark) Color(0xFF34363D) else Color(0xFFE9E9EE)
+    val ink = LocalInk.current
+    val blue = ink.accent
+    val surface = ink.surface
+    val chosen = ink.surfaceAlt
     val tint = if (color in 1..6) {
-        if (dark) PaletteDark[color - 1].copy(alpha = 0.6f) else PaletteLight[color - 1].copy(alpha = 0.7f)
+        ink.palette[color - 1].copy(alpha = if (ink.dark) 0.6f else 0.7f)
     } else Color.Transparent
     val pill = RoundedCornerShape(31.dp)
     val at = lineStart(body.text, body.selection.start)
@@ -244,7 +245,7 @@ internal fun NoteEditorV2(
                     Btn("More", I_MORE, fg, width = 4f) { menu = true }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
-                            text = { Text("Delete note", color = Color(0xFFD9534F)) },
+                            text = { Text("Delete note", color = LocalInk.current.danger) },
                             onClick = {
                                 menu = false
                                 if (start != null) onDelete(start) else { dropFromDisk(); onCancel() }
