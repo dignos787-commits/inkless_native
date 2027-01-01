@@ -10,7 +10,12 @@ package inkless.pilot
 //  - a tap on a note opens that note in the app's editor by id,
 //  - the sway only runs while the graph tab is the one on screen (see `active`),
 //  - the label measurer keeps a bigger cache, because the design measures a label per
-//    visible node per frame and the default cache holds eight.
+//    visible node per frame and the default cache holds eight,
+//  - every folder in the app gets its own ring, even one with no notes at all, and the
+//    notes that belong to no folder get a ring of their own under "No folder",
+//  - the notes are ordered newest first, so the first page holds the newest notes and
+//    folders and the older ones fold into the "+ N notes" nodes; a drilled-in group is
+//    ordered and folded by exactly the same rule.
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -89,6 +94,13 @@ data class GraphNoteView(
     val id: Long,
     val title: String,
     val folder: String,
+    // the folder's own id, so two folders that happen to share a name stay two rings and
+    // a note with no folder is never mixed into one. 0 means no folder.
+    val folderId: Long = 0L,
+    // when the note was made (the app's note id is the millis it was created) and when it
+    // was last saved. The graph orders by created, newest first.
+    val created: Long = 0L,
+    val updated: Long = 0L,
     val color: Color? = null
 )
 
@@ -108,11 +120,21 @@ private const val KEY_MAP = "graph_map"
 private const val KEY_SAVED = "graph_saved"
 
 private class Item(
-    val folder: String,
     val label: String,
     val note: GraphNoteView? = null,
     val group: Pair<Int, Int>? = null
 )
+
+// One ring: a folder's square and the notes that sit around it. Every folder in the app
+// gets one, even a folder with no notes, and the notes that belong to no folder get one
+// of their own. `key` is the folder's id, which is the millis it was made, or one of the
+// two markers below.
+private class Cluster(val key: Long, val name: String, val items: List<Item>)
+
+// the ring of notes that belong to no folder, and the ring of "+ N notes" groups. Two
+// keys no folder can have, because a folder's id is the millis it was made.
+private const val UNFILED = Long.MIN_VALUE
+private const val GROUPS = Long.MIN_VALUE + 1
 
 private class Node(
     val x: Float,
@@ -149,19 +171,51 @@ private fun pansBy(graph: Graph, zoom: Float, view: IntSize, drag: Offset, slack
     return if (abs(drag.x) >= abs(drag.y)) wide else high
 }
 
-/** At most 700 items: some notes, and the rest in equal groups. */
-private fun itemsFor(notes: List<GraphNoteView>, start: Int, end: Int): List<Item> {
-    val n = end - start
+/**
+ * At most 700 items: some notes, and the rest in equal groups.
+ *
+ * The notes arrive newest first, so the ones that stay on screen are the newest of this
+ * page and the older ones fold into "+ N notes" nodes. Every folder in the app gets a
+ * ring even when it holds no note of this page, the notes that belong to no folder get a
+ * ring of their own, and the groups come last. Drilling into a group runs this again on
+ * that slice, so a group follows the same rule.
+ */
+private fun clustersFor(
+    notes: List<GraphNoteView>,
+    from: Int,
+    to: Int,
+    folders: List<Folder>
+): List<Cluster> {
+    // a folder's id is the millis it was made, so the biggest id is the newest folder
+    val heads = LinkedHashMap<Long, String>(folders.size * 2)
+    for (f in folders.sortedByDescending { it.id }) {
+        val name = f.name.ifBlank { NO_FOLDER }
+        if (!heads.containsKey(f.id)) heads[f.id] = name
+    }
+    val found = HashMap<Long, MutableList<Item>>()
+    val n = to - from
     val groups = if (n <= LIMIT) 0 else min(MAX_GROUPS, ceil((n - LIMIT + MAX_GROUPS) / LIMIT.toDouble()).toInt())
     val shown = if (groups == 0) n else LIMIT - groups
-    val out = ArrayList<Item>()
-    for (i in start until start + shown) out.add(Item(notes[i].folder, notes[i].title, notes[i]))
-    val rest = n - shown
-    for (j in 0 until groups) {
-        val a = start + shown + (rest.toLong() * j / groups).toInt()
-        val b = start + shown + (rest.toLong() * (j + 1) / groups).toInt()
-        out.add(Item("More notes", "+ ${b - a} notes", group = a to b))
+    for (i in from until from + shown) {
+        val note = notes[i]
+        // a note whose folder is no longer in the list is unfiled, the same as one that
+        // never had a folder
+        val key = if (note.folderId == 0L || !heads.containsKey(note.folderId)) UNFILED else note.folderId
+        found.getOrPut(key) { ArrayList() }.add(Item(note.title, note))
     }
+    if (groups > 0) {
+        val rest = n - shown
+        val list = found.getOrPut(GROUPS) { ArrayList() }
+        for (j in 0 until groups) {
+            val a = from + shown + (rest.toLong() * j / groups).toInt()
+            val b = from + shown + (rest.toLong() * (j + 1) / groups).toInt()
+            list.add(Item("+ ${b - a} notes", group = a to b))
+        }
+    }
+    val out = ArrayList<Cluster>(heads.size + 2)
+    for ((key, name) in heads) out.add(Cluster(key, name, found[key] ?: emptyList()))
+    found[UNFILED]?.let { out.add(Cluster(UNFILED, NO_FOLDER, it)) }
+    found[GROUPS]?.let { out.add(Cluster(GROUPS, "More notes", it)) }
     return out
 }
 
@@ -172,7 +226,7 @@ private fun folderColorOf(folder: String, known: Map<String, Color>): Color {
 }
 
 private fun buildGraph(
-    items: List<Item>, map: Boolean, show: String, saved: Boolean,
+    clusters: List<Cluster>, map: Boolean, show: String, saved: Boolean,
     folderColors: Map<String, Color>, tall: Float,
     headGrey: Color, noteGrey: Color
 ): Graph {
@@ -181,7 +235,9 @@ private fun buildGraph(
     val placed = ArrayList<Triple<Float, Float, Float>>()
     var mapY = 0f
     var first: Node? = null
-    for ((folder, list) in items.groupBy { it.folder }) {
+    for (cluster in clusters) {
+        val folder = cluster.name
+        val list = cluster.items
         val base = folderColorOf(folder, folderColors)
         val folderColor = if (saved) base else headGrey
         fun noteColor(i: Item) = if (saved) i.note?.color ?: base else noteGrey
@@ -229,6 +285,7 @@ private class Built(
     val notes: List<GraphNoteView>,
     val from: Int,
     val to: Int,
+    val folders: List<Folder>,
     val map: Boolean,
     val show: String,
     val saved: Boolean,
@@ -247,6 +304,7 @@ private fun builtGraph(
     notes: List<GraphNoteView>,
     from: Int,
     to: Int,
+    folders: List<Folder>,
     map: Boolean,
     show: String,
     saved: Boolean,
@@ -256,12 +314,12 @@ private fun builtGraph(
     noteGrey: Color
 ): Graph {
     val c = LayoutCache.last
-    if (c != null && c.notes === notes && c.from == from && c.to == to && c.map == map &&
-        c.show == show && c.saved == saved && c.folderColors === folderColors &&
+    if (c != null && c.notes === notes && c.from == from && c.to == to && c.folders === folders &&
+        c.map == map && c.show == show && c.saved == saved && c.folderColors === folderColors &&
         c.tall == tall && c.headGrey == headGrey && c.noteGrey == noteGrey
     ) return c.graph
-    val g = buildGraph(itemsFor(notes, from, to), map, show, saved, folderColors, tall, headGrey, noteGrey)
-    LayoutCache.last = Built(notes, from, to, map, show, saved, folderColors, tall, headGrey, noteGrey, g)
+    val g = buildGraph(clustersFor(notes, from, to, folders), map, show, saved, folderColors, tall, headGrey, noteGrey)
+    LayoutCache.last = Built(notes, from, to, folders, map, show, saved, folderColors, tall, headGrey, noteGrey, g)
     return g
 }
 
@@ -328,7 +386,9 @@ fun GraphScreen(
     muted: Color,
     active: Boolean,
     modifier: Modifier = Modifier,
-    folderColors: Map<String, Color> = emptyMap()
+    folderColors: Map<String, Color> = emptyMap(),
+    // every folder in the app, so a folder with no notes still gets its square
+    folders: List<Folder> = emptyList()
 ) {
     // Show, Style and Colour are read back from the app's UI preferences, so the graph
     // opens the way he last left it
@@ -357,8 +417,8 @@ fun GraphScreen(
     val tall = if (size.width > 0) (size.height.toFloat() / size.width).coerceIn(1f, 2f) else 1.6f
     val headGrey = text.copy(alpha = 0.85f)
     val noteGrey = muted
-    val graph = remember(notes, range, map, show, saved, folderColors, tall, headGrey, noteGrey) {
-        builtGraph(notes, range.first, range.second, map, show, saved, folderColors, tall, headGrey, noteGrey)
+    val graph = remember(notes, range, folders, map, show, saved, folderColors, tall, headGrey, noteGrey) {
+        builtGraph(notes, range.first, range.second, folders, map, show, saved, folderColors, tall, headGrey, noteGrey)
     }
     // the gesture handler below is started once and never restarted, so it reads the
     // picture through this holder instead of the value captured on the first frame
@@ -618,6 +678,9 @@ private fun graphViews(
                 id = n.id,
                 title = n.title.ifBlank { "Untitled" },
                 folder = names[n.folderId] ?: NO_FOLDER,
+                folderId = n.folderId,
+                created = n.id,
+                updated = n.updated,
                 // the same six hues the cards use, taken from the set that reads as a
                 // small dot on this background: the light set on the dark theme, the
                 // dark set on the light theme
@@ -627,6 +690,10 @@ private fun graphViews(
             )
         )
     }
+    // newest first, by the millis the note was made: the same order the home list's
+    // "Date created" uses, so the newest notes and folders are the ones on the first page
+    // of the graph and the older ones fall into the "+ N notes" nodes
+    out.sortWith(compareByDescending<GraphNoteView> { it.created }.thenByDescending { it.updated })
     return out to colors
 }
 
@@ -751,6 +818,7 @@ internal fun GraphTab(
         text = fg,
         muted = muted,
         active = active,
-        folderColors = data?.folderColors ?: emptyMap()
+        folderColors = data?.folderColors ?: emptyMap(),
+        folders = folders
     )
 }
