@@ -151,7 +151,7 @@ internal fun NewFolderDialog(
                                     .weight(1f)
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (e == emoji) Color(0x333F74D6) else Color.Transparent)
+                                    .background(if (e == emoji) LocalInk.current.accent.copy(alpha = 0.2f) else Color.Transparent)
                                     .clickable { emoji = e },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -175,7 +175,7 @@ internal fun NewFolderDialog(
                                 .background(FolderLight[i])
                                 .border(
                                     if (color == i) 2.dp else 1.dp,
-                                    if (color == i) Color.White.copy(alpha = 0.85f) else Color.Transparent,
+                                    if (color == i) LocalInk.current.ring.copy(alpha = 0.85f) else Color.Transparent,
                                     CircleShape
                                 )
                                 .clickable { color = i }
@@ -658,19 +658,16 @@ internal fun FolderIcon(tint: Color, size: Dp) {
 
 @Composable
 internal fun Dot(index: Int, selected: Int, muted: Color, dark: Boolean, onClick: () -> Unit) {
-    val fill = when {
-        index == 0 -> Color.Transparent
-        dark -> PaletteDark[index - 1]
-        else -> PaletteLight[index - 1]
-    }
+    val ink = LocalInk.current
+    val fill = if (index == 0) Color.Transparent else ink.palette[index - 1]
     Box(
         Modifier
             .size(30.dp)
             .clip(CircleShape)
-            .background(if (index == 0) (if (dark) Color(0xFF1E2024) else Color(0xFFEDF1F5)) else fill)
+            .background(if (index == 0) ink.surfaceAlt else fill)
             .border(
                 if (selected == index) 2.dp else 1.dp,
-                if (selected == index) (if (dark) Color(0xFFECEEF2) else Color(0xFF111A26)) else muted.copy(alpha = 0.25f),
+                if (selected == index) ink.fg else muted.copy(alpha = 0.25f),
                 CircleShape
             )
             .clickable { onClick() },
