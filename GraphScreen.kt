@@ -16,8 +16,11 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -42,6 +46,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -50,6 +56,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -57,7 +64,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -114,6 +125,30 @@ private class Node(
 )
 
 private class Graph(val nodes: List<Node>, val links: List<Pair<Node, Node>>)
+
+/**
+ * A one-finger drag pans the picture only when the picture is bigger than the page in
+ * the direction the finger is going. At fit zoom it is not: everything is on screen,
+ * there is nothing to drag to, and the drag belongs to the pager behind the page.
+ * Slack is the dot radius and the sway, so a picture that exactly fits does not flip
+ * between the two while it sways.
+ */
+private fun pansBy(graph: Graph, zoom: Float, view: IntSize, drag: Offset, slack: Float): Boolean {
+    if (view.width <= 0 || view.height <= 0 || graph.nodes.isEmpty()) return false
+    var minX = Float.MAX_VALUE
+    var maxX = -Float.MAX_VALUE
+    var minY = Float.MAX_VALUE
+    var maxY = -Float.MAX_VALUE
+    for (n in graph.nodes) {
+        if (n.x < minX) minX = n.x
+        if (n.x > maxX) maxX = n.x
+        if (n.y < minY) minY = n.y
+        if (n.y > maxY) maxY = n.y
+    }
+    val wide = (maxX - minX) * zoom > view.width + slack
+    val high = (maxY - minY) * zoom > view.height + slack
+    return if (abs(drag.x) >= abs(drag.y)) wide else high
+}
 
 /** At most 700 items: some notes, and the rest in equal groups. */
 private fun itemsFor(notes: List<GraphNoteView>, start: Int, end: Int): List<Item> {
@@ -322,6 +357,9 @@ fun GraphScreen(
     val graph = remember(notes, range, map, show, saved, folderColors, tall, headGrey, noteGrey) {
         builtGraph(notes, range.first, range.second, map, show, saved, folderColors, tall, headGrey, noteGrey)
     }
+    // the gesture handler below is started once and never restarted, so it reads the
+    // picture through this holder instead of the value captured on the first frame
+    val liveGraph = rememberUpdatedState(graph)
     val measurer = rememberTextMeasurer(cacheSize = 512)
 
     // the pills are judged from the page behind them, not from the text colour: on the
@@ -371,22 +409,78 @@ fun GraphScreen(
         Canvas(
             Modifier.fillMaxSize().clipToBounds()
                 .onSizeChanged { size = it }
+                // One handler for tap, pinch and drag, so nothing has to guess what a
+                // second detector would consume.
+                //
+                // A tap opens what is under the finger. A pinch is always the graph's.
+                // A one-finger drag is the graph's only while the picture is bigger than
+                // the page in the direction the finger is going: at fit zoom the whole
+                // picture is on screen, there is nothing to drag to, so the drag is left
+                // unconsumed and the pager next door turns it into a tab change.
                 .pointerInput(Unit) {
-                    detectTransformGestures { center, pan, change, _ ->
-                        val next = (zoom * change).coerceIn(0.05f, 20f)
-                        offset = center - (center - offset) * (next / zoom) + pan
-                        zoom = next
-                    }
-                }
-                .pointerInput(graph) {
-                    detectTapGestures { tap ->
+                    fun tapAt(at: Offset) {
                         panel = false
-                        val hit = graph.nodes
+                        val g = liveGraph.value
+                        val hit = g.nodes
                             .filter { it.item != null }
-                            .minByOrNull { (Offset(it.x, it.y) * zoom + offset - tap).getDistance() }
-                        if (hit != null && (Offset(hit.x, hit.y) * zoom + offset - tap).getDistance() < 18.dp.toPx()) {
+                            .minByOrNull { (Offset(it.x, it.y) * zoom + offset - at).getDistance() }
+                        if (hit != null && (Offset(hit.x, hit.y) * zoom + offset - at).getDistance() < 18.dp.toPx()) {
                             val group = hit.item?.group
                             if (group != null) stack.add(group) else hit.item?.note?.let { onOpenNote(it.id) }
+                        }
+                    }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        // a pill drawn over the picture took this press, so it is not a tap
+                        // on the picture
+                        var tap = !down.isConsumed
+                        var pinching = false
+                        var dragged = false
+                        var mine = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed == 0) {
+                                val up = event.changes.firstOrNull { it.id == down.id }
+                                if (tap && !pinching && !dragged && up != null) tapAt(up.position)
+                                break
+                            }
+                            if (pressed > 1) {
+                                // two fingers: zoom and pan, and nothing else may have it
+                                pinching = true
+                                tap = false
+                                val next = (zoom * event.calculateZoom()).coerceIn(0.05f, 20f)
+                                val centre = event.calculateCentroid(useCurrent = true)
+                                if (centre != Offset.Unspecified) {
+                                    offset = centre - (centre - offset) * (next / zoom) + event.calculatePan()
+                                    zoom = next
+                                }
+                                for (c in event.changes) if (c.positionChanged()) c.consume()
+                            } else {
+                                val change = event.changes.firstOrNull { it.pressed } ?: break
+                                if (pinching) {
+                                    // a finger left the pinch: the last one keeps panning
+                                    if (change.positionChanged()) {
+                                        offset += change.positionChange()
+                                        change.consume()
+                                    }
+                                } else if (!dragged) {
+                                    // nothing is consumed until the finger has travelled
+                                    // past the touch slop, and then only if the picture can
+                                    // move that way
+                                    val far = change.position - down.position
+                                    if (far.getDistance() > viewConfiguration.touchSlop) {
+                                        dragged = true
+                                        tap = false
+                                        mine = pansBy(liveGraph.value, zoom, size, far, 8.dp.toPx())
+                                    }
+                                } else if (mine && change.positionChanged()) {
+                                    offset += change.positionChange()
+                                    change.consume()
+                                }
+                                // not ours: nothing is consumed, so the pager sees the same
+                                // drag and slides the tabs
+                            }
                         }
                     }
                 }
@@ -542,6 +636,37 @@ internal object GraphWarm {
 
     fun matches(key: Int, folders: Int, dark: Boolean): Boolean =
         data != null && this.key == key && this.folders == folders && this.dark == dark
+
+    // The build runs here, not in the tab's own composition: leaving the graph while the
+    // first read is still going must not throw that work away and pay for it again on
+    // the next visit. Main thread, so the state above is written where it is read.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var job: Job? = null
+    // the keys of the build in flight, so a second visit does not start the same read
+    private var running: Triple<Int, Int, Boolean>? = null
+
+    /** Reads and maps every note once, unless exactly this set is already in memory. */
+    fun build(store: Store, refreshKey: Int, folders: List<Folder>, dark: Boolean) {
+        val fk = foldersKey(folders)
+        if (matches(refreshKey, fk, dark)) return
+        val want = Triple(refreshKey, fk, dark)
+        // the same read is already on its way
+        if (job?.isActive == true && running == want) return
+        // the notes, the folders or the theme changed again: the older read is of no use
+        job?.cancel()
+        running = want
+        job = scope.launch {
+            try {
+                val built = withContext(Dispatchers.IO) { buildGraphData(store, folders, dark) }
+                this@GraphWarm.key = refreshKey
+                this@GraphWarm.folders = fk
+                this@GraphWarm.dark = dark
+                data = built
+            } finally {
+                if (running == want) running = null
+            }
+        }
+    }
 }
 
 // what the folders are, cheaply, so the cache above can tell when they changed
@@ -557,7 +682,7 @@ internal fun foldersKey(folders: List<Folder>): Int {
 }
 
 // every note, read and mapped. Seconds of work on a hundred thousand notes, so this
-// always runs off the main thread; MainActivity calls it as soon as the app has notes.
+// always runs off the main thread, and only once the graph tab has been opened.
 internal fun buildGraphData(store: Store, folders: List<Folder>, dark: Boolean): GraphData {
     store.awaitWrites()
     val rows = store.graphNotes()
@@ -568,22 +693,22 @@ internal fun buildGraphData(store: Store, folders: List<Folder>, dark: Boolean):
 // The data the page draws: what is already in memory, and a background read when that
 // is out of date. Never blocks the frame, and the previous picture stays up while a
 // rebuild runs.
+//
+// Nothing is read until the graph is the page on screen. The pager keeps the page next
+// door composed, so being composed is not the same as having been opened: `shown` is
+// what starts the first read of a session.
 @Composable
 private fun graphData(
     store: Store,
     refreshKey: Int,
     folders: List<Folder>,
-    dark: Boolean
+    dark: Boolean,
+    shown: Boolean
 ): GraphData? {
     val fk = foldersKey(folders)
-    LaunchedEffect(refreshKey, fk, dark) {
-        if (GraphWarm.matches(refreshKey, fk, dark)) return@LaunchedEffect
-        val list = folders.toList()
-        val built = withContext(Dispatchers.IO) { buildGraphData(store, list, dark) }
-        GraphWarm.key = refreshKey
-        GraphWarm.folders = fk
-        GraphWarm.dark = dark
-        GraphWarm.data = built
+    LaunchedEffect(refreshKey, fk, dark, shown) {
+        if (!shown) return@LaunchedEffect
+        GraphWarm.build(store, refreshKey, folders.toList(), dark)
     }
     // the picture that is in memory is always the one to draw: after a theme change its
     // dots are briefly the old shade, which beats a blank canvas until the rebuild lands
@@ -591,9 +716,10 @@ private fun graphData(
 }
 
 /**
- * The Graph tab. Draws the notes GraphWarm already holds; the read and the mapping
- * happen in the background as soon as the app has its notes (see the warm-up in
- * MainActivity), so tapping the tab shows the picture instead of an empty canvas.
+ * The Graph tab. The first visit in a session reads and maps every note in the
+ * background and the canvas fills in when that lands; the result then stays in memory
+ * for the life of the process, so coming back to the tab draws the picture straight
+ * away until the refresh key, the folders or the theme change. No work at app start.
  */
 @Composable
 internal fun GraphTab(
@@ -607,7 +733,7 @@ internal fun GraphTab(
     active: Boolean,
     onOpenNote: (Long) -> Unit
 ) {
-    val data = graphData(store, refreshKey, folders, dark)
+    val data = graphData(store, refreshKey, folders, dark, shown = active)
     GraphScreen(
         notes = data?.views ?: emptyList(),
         onOpenNote = onOpenNote,
