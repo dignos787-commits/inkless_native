@@ -85,15 +85,15 @@ private class Tree(
     val counts: Map<Long, Int>,
     val preview: Map<Long, List<Note>>,
     val parents: Map<Long, Long>,
-    val dark: Boolean,
+    val ink: InkColors,
     val fg: Color,
     val muted: Color,
     val onNote: (Note) -> Unit,
     val onToggle: () -> Unit
 ) {
-    val card = if (dark) Color(0xFF1C1D22) else Color.White
-    val accent = if (dark) Color(0xFF4DA3FF) else Color(0xFF0066CC)
-    val line = if (dark) Color(0xFF5A5F6B) else Color(0xFFB9BCC4)
+    val card = ink.card
+    val accent = ink.accentStrong
+    val line = ink.line
     fun parentOf(id: Long): Long = parents[id]?.takeIf { p -> folders.any { it.id == p } } ?: 0L
     fun kids(id: Long) = folders.filter { parentOf(it.id) == id }
     fun files(id: Long) = preview[id] ?: emptyList()
@@ -103,7 +103,7 @@ private class Tree(
 
 @Composable
 private fun Tile(f: Folder, size: Int) {
-    val c = FolderLight[f.color % FolderLight.size]
+    val c = FolderLight[((f.color % FolderLight.size) + FolderLight.size) % FolderLight.size]
     Box(
         Modifier.size(size.dp).clip(RoundedCornerShape((size / 4 + 2).dp))
             .background(Brush.verticalGradient(listOf(lighten(c, 0.28f), c))),
@@ -272,7 +272,7 @@ internal fun FoldersV2(
         preview = withContext(Dispatchers.IO) { store.previews(3) }
     }
 
-    val t = Tree(folders, counts, preview, parents, dark, fg, muted, onOpenNote) {
+    val t = Tree(folders, counts, preview, parents, LocalInk.current, fg, muted, onOpenNote) {
         saveOpened(context)
     }
     val here = folders.firstOrNull { it.id == current }
