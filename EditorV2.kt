@@ -37,7 +37,12 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val TODO = "○ "
 private const val DONE = "◉ "
@@ -125,6 +130,7 @@ private const val I_BULLET = "M10 6h10M10 12h10M10 18h10M4.500 6h0.010M4.500 12h
 private const val I_NUMBER = "M11 6h9M11 12h9M11 18h9M4 4.500l1.500-1v6M3.500 15h3v2.500h-3V20h3"
 private const val I_DROP = "M12 2.500S5 10 5 14.500a7 7 0 0 0 14 0C19 10 12 2.500 12 2.500z"
 private const val I_FOLDER = "M2.500 7a3 3 0 0 1 3-3h3.300c0.800 0 1.500 0.300 2 0.900L12 6.200h6.500a3 3 0 0 1 3 3V17a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3z"
+private const val I_LINK = "M10.5 13.5l3-3M8 11l-1.6 1.6a3.1 3.1 0 1 0 4.4 4.4L12.4 15.4M16 13l1.6-1.6a3.1 3.1 0 1 0-4.4-4.4L11.6 8.6"
 private const val I_SHARE = "M6 12l12-7M6 12l12 7M6 12h0.010M18 5h0.010M18 19h0.010"
 
 @Composable
@@ -176,6 +182,11 @@ internal fun NoteEditorV2(
     var menu by remember { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
     var palette by remember { mutableStateOf(false) }
+    // the notes this one is linked to, and their titles, read when the editor opens
+    var linked by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var linkedTitles by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var linksOpen by remember { mutableStateOf(false) }
+    val linksScope = rememberCoroutineScope()
     val undo = remember { mutableStateListOf<TextFieldValue>() }
     val redo = remember { mutableStateListOf<TextFieldValue>() }
     var lastMark by remember { mutableStateOf(0L) }
@@ -212,6 +223,46 @@ internal fun NoteEditorV2(
     LaunchedEffect(title, body.text, color, pinned, folderId) {
         delay(700)
         if (!blank() && changed()) store.upsert(note())
+    }
+
+    // reads the note's links and the titles of the notes at their other end. Titles only:
+    // a picker never needs a body, and a body of a large note is not free.
+    fun loadLinks() {
+        linksScope.launch {
+            val pair = withContext(Dispatchers.IO) {
+                store.awaitWrites()
+                val ids = store.linksFor(id)
+                ids to store.titles(ids)
+            }
+            linked = pair.first
+            linkedTitles = pair.second
+        }
+    }
+    LaunchedEffect(id) { loadLinks() }
+
+    // a link works both ways, and it is stored once, so the other note needs no write of
+    // its own. The note is saved first, so a link is never made to a note that is not
+    // on disk yet.
+    fun addLinkTo(other: Long) {
+        if (other == id || linked.contains(other)) return
+        linked = linked + other
+        linksScope.launch {
+            withContext(Dispatchers.IO) {
+                if (!blank()) store.upsert(note())
+                store.addLink(id, other)
+            }
+            loadLinks()
+            LinkRev.bump()
+        }
+    }
+
+    fun dropLinkTo(other: Long) {
+        linked = linked - other
+        linksScope.launch {
+            withContext(Dispatchers.IO) { store.removeLink(id, other) }
+            loadLinks()
+            LinkRev.bump()
+        }
     }
 
     val ink = LocalInk.current
@@ -269,8 +320,13 @@ internal fun NoteEditorV2(
                     }
                 )
                 val folder = folders.firstOrNull { it.id == folderId }
+                val linkNote = when (linked.size) {
+                    0 -> ""
+                    1 -> "  \u00b7  1 link"
+                    else -> "  \u00b7  ${linked.size} links"
+                }
                 Text(
-                    "${folder?.name ?: "No folder"}  ·  ${body.text.split(Regex("\\s+")).count { w -> w.any { it.isLetterOrDigit() } }} words",
+                    "${folder?.name ?: "No folder"}  ·  ${body.text.split(Regex("\\s+")).count { w -> w.any { it.isLetterOrDigit() } }} words" + linkNote,
                     color = muted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 12.dp)
@@ -327,6 +383,9 @@ internal fun NoteEditorV2(
                         }
                     }
                 }
+                Btn("Link note", I_LINK, if (linked.isEmpty()) fg else blue, if (linked.isEmpty()) Color.Transparent else chosen) {
+                    linksOpen = true
+                }
                 Btn("Share", I_SHARE, fg, width = 2.6f) {
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_TEXT, (title + "\n\n" + body.text).trim())
@@ -334,5 +393,153 @@ internal fun NoteEditorV2(
                 }
             }
         }
+
+        // the picker covers the note, so a tap on it can never land on the note behind
+        if (linksOpen) {
+            BackHandler { linksOpen = false }
+            LinkSheet(
+                me = id,
+                linked = linked,
+                titles = linkedTitles,
+                onAdd = { other -> addLinkTo(other) },
+                onRemove = { other -> dropLinkTo(other) },
+                onClose = { linksOpen = false }
+            )
+        }
+    }
+}
+
+// ============================ link picker ============================
+// Every note, by title, with a search box: a whole collection is far too many to scroll,
+// so the box starts on everything and narrows as he types. The notes already linked are
+// listed above the search, each with its Remove, so a link can be taken back the same
+// place it was made. All of it is drawn from the theme, so it reads in all three looks.
+
+@Composable
+private fun LinkRow(title: String, remove: Boolean, onClick: () -> Unit) {
+    val ink = LocalInk.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(ink.surface)
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title,
+            color = ink.fg,
+            fontSize = 15.sp,
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(if (remove) "Remove" else "Link", color = ink.accent, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun LinkSheet(
+    me: Long,
+    linked: Set<Long>,
+    titles: Map<Long, String>,
+    onAdd: (Long) -> Unit,
+    onRemove: (Long) -> Unit,
+    onClose: () -> Unit
+) {
+    val ink = LocalInk.current
+    val context = LocalContext.current
+    val store = remember { Store(context) }
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
+    var searched by remember { mutableStateOf(false) }
+
+    // a title search runs while he types, a little after the last letter, and off the
+    // main thread: the search itself is one indexed read of titles, never of bodies
+    LaunchedEffect(query, linked) {
+        if (query.isNotEmpty()) delay(140)
+        val found = withContext(Dispatchers.IO) { store.searchTitles(query, 60) }
+        results = found.filter { it.first != me && !linked.contains(it.first) }
+        searched = true
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(ink.bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(16.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Btn("Back", I_BACK, ink.fg, ink.surface) { onClose() }
+            Spacer(Modifier.width(6.dp))
+            Text("Link notes", color = ink.fg, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(ink.surface)
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                textStyle = TextStyle(color = ink.fg, fontSize = 15.sp),
+                cursorBrush = SolidColor(ink.accent),
+                modifier = Modifier.weight(1f),
+                decorationBox = { field ->
+                    if (query.isEmpty()) Text("Search note titles", color = ink.muted, fontSize = 15.sp)
+                    field()
+                }
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (linked.isNotEmpty()) {
+                Text("Linked to this note", color = ink.muted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                for (other in linked) {
+                    LinkRow(titles[other] ?: "Note", true) { onRemove(other) }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+            Text(
+                if (query.isBlank()) "All notes" else "Matches",
+                color = ink.muted,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            if (results.isEmpty() && searched) {
+                Text(
+                    if (query.isBlank()) "No other note to link to yet" else "No note with that title",
+                    color = ink.muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 10.dp)
+                )
+            }
+            for ((other, name) in results) {
+                LinkRow(name.ifBlank { "Untitled" }, false) { onAdd(other) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "A link works both ways: the other note shows this one too, and both are drawn in the graph.",
+            color = ink.muted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
     }
 }
