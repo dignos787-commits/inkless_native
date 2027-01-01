@@ -49,17 +49,21 @@ internal const val SORT_COLOR = 3
 
 private const val COLS = "id,title,body,color,updated,pinned,folderId"
 
-private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", null, 3) {
+private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, body TEXT, color INTEGER, " +
                 "updated INTEGER, pinned INTEGER, folderId INTEGER)"
         )
         indexes(db)
+        linksTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         indexes(db)
+        // 4 is the links table. An install that was already on 3 gets it here and
+        // nothing else changes, so no note is rewritten and no read costs more.
+        linksTable(db)
     }
 
     // without these every page would scan the whole table
@@ -72,6 +76,20 @@ private class Db(context: Context) : SQLiteOpenHelper(context, "inkless.db", nul
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_folder_pin ON notes(folderId, pinned, updated)")
         // "Date created" is ordered pinned, then id (the rowid): this orders it in the index
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_created ON notes(pinned, id)")
+        // the editor's link picker searches titles, not bodies
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_title ON notes(title COLLATE NOCASE)")
+    }
+
+    // One row per link, always with the smaller id in a, so a link is stored once and
+    // both of its ends find it: a through the primary key, b through the index below.
+    // No foreign key on purpose: the delete of a note removes its links itself, in the
+    // same transaction, and a table without one inserts faster on a large restore.
+    private fun linksTable(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS links(a INTEGER NOT NULL, b INTEGER NOT NULL, " +
+                "PRIMARY KEY(a, b))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_links_b ON links(b)")
     }
 }
 
@@ -215,6 +233,71 @@ class Store(context: Context) {
         out
     }
 
+    // ------------------------------------------------------------ links
+    // a link is one row, stored with the smaller id first, so it is kept once and
+    // found from either end
+
+    fun linksFor(id: Long): Set<Long> = synchronized(lock) {
+        ensureReady()
+        val out = HashSet<Long>()
+        db().readableDatabase.rawQuery(
+            "SELECT b FROM links WHERE a=? UNION SELECT a FROM links WHERE b=?",
+            arrayOf(id.toString(), id.toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getLong(0))
+        }
+        out
+    }
+
+    // every link in the collection. One small table read: what the graph needs to draw
+    // its lines, and the least it can read to do that.
+    fun allLinks(): List<Pair<Long, Long>> = synchronized(lock) {
+        ensureReady()
+        val out = ArrayList<Pair<Long, Long>>()
+        db().readableDatabase.rawQuery("SELECT a,b FROM links", emptyArray()).use { c ->
+            while (c.moveToNext()) out.add(c.getLong(0) to c.getLong(1))
+        }
+        out
+    }
+
+    // the link picker: ids and titles only, never a body
+    fun searchTitles(query: String, limit: Int): List<Pair<Long, String>> = synchronized(lock) {
+        ensureReady()
+        val q = query.trim()
+        val like = if (q.isEmpty()) "%"
+        else "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        val out = ArrayList<Pair<Long, String>>(limit)
+        db().readableDatabase.rawQuery(
+            "SELECT id,title FROM notes WHERE title LIKE ? ESCAPE '\\' " +
+                "ORDER BY updated DESC, id DESC LIMIT $limit",
+            arrayOf(like)
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getLong(0) to (c.getString(1) ?: ""))
+        }
+        out
+    }
+
+    fun titles(ids: Collection<Long>): Map<Long, String> = synchronized(lock) {
+        ensureReady()
+        val out = HashMap<Long, String>(ids.size * 2)
+        if (ids.isEmpty()) return@synchronized out
+        val list = ids.toList()
+        var i = 0
+        while (i < list.size) {
+            val end = minOf(i + 400, list.size)
+            val marks = ArrayList<String>(end - i)
+            for (j in i until end) marks.add("?")
+            db().readableDatabase.rawQuery(
+                "SELECT id,title FROM notes WHERE id IN (" + marks.joinToString(",") + ")",
+                list.subList(i, end).map { it.toString() }.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) out[c.getLong(0)] = c.getString(1) ?: ""
+            }
+            i = end
+        }
+        out
+    }
+
     // ----------------------------------------------------------------- writes
 
     // saves only the note that changed
@@ -234,11 +317,60 @@ class Store(context: Context) {
         }
     }
 
+    // the note and every link that touches it go together, or neither does
     fun deleteNote(id: Long) {
         writer.execute {
             synchronized(lock) {
                 ensureReady()
-                db().writableDatabase.delete("notes", "id=?", arrayOf(id.toString()))
+                val db = db().writableDatabase
+                db.beginTransaction()
+                try {
+                    db.delete("links", "a=? OR b=?", arrayOf(id.toString(), id.toString()))
+                    db.delete("notes", "id=?", arrayOf(id.toString()))
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+        }
+    }
+
+    fun addLink(a: Long, b: Long) {
+        writer.execute {
+            synchronized(lock) {
+                ensureReady()
+                insertLink(db().writableDatabase, a, b)
+            }
+        }
+    }
+
+    fun removeLink(a: Long, b: Long) {
+        writer.execute {
+            synchronized(lock) {
+                ensureReady()
+                val x = minOf(a, b)
+                val y = maxOf(a, b)
+                db().writableDatabase.delete(
+                    "links", "a=? AND b=?", arrayOf(x.toString(), y.toString())
+                )
+            }
+        }
+    }
+
+    // used by restore: the whole file's links in one transaction
+    fun importLinks(pairs: List<Pair<Long, Long>>) {
+        if (pairs.isEmpty()) return
+        writer.execute {
+            synchronized(lock) {
+                ensureReady()
+                val db = db().writableDatabase
+                db.beginTransaction()
+                try {
+                    for ((a, b) in pairs) insertLink(db, a, b)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
             }
         }
     }
@@ -310,12 +442,50 @@ class Store(context: Context) {
 
     private fun ensureReady() {
         if (ready) return
-        if (folderPrefs.getBoolean("moved", false)) {
-            ready = true
-            return
-        }
-        moveOldNotes(db().writableDatabase)
+        val db = db().writableDatabase
+        if (!folderPrefs.getBoolean("moved", false)) moveOldNotes(db)
+        // separate flag, so an install that moved its notes long ago still gets its
+        // old links into the table
+        moveOldLinks(db)
         ready = true
+    }
+
+    private fun insertLink(db: SQLiteDatabase, a: Long, b: Long) {
+        if (a == b || a <= 0L || b <= 0L) return
+        val v = ContentValues()
+        v.put("a", minOf(a, b))
+        v.put("b", maxOf(a, b))
+        db.insertWithOnConflict("links", null, v, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    // Links the old web app wrote, and the ones this app's first restore code put in
+    // SharedPreferences, are a JSON object of id -> ids. Moved into the table once; the
+    // old copy is left where it is.
+    private fun moveOldLinks(db: SQLiteDatabase) {
+        if (folderPrefs.getBoolean("links_moved", false)) return
+        val raw = app.getSharedPreferences("inkless_links", Context.MODE_PRIVATE)
+            .getString("links_v1", null)
+        if (raw != null) {
+            try {
+                val o = JSONObject(raw)
+                db.beginTransaction()
+                try {
+                    for (k in o.keys()) {
+                        val a = k.trim().toLongOrNull() ?: continue
+                        val arr = o.optJSONArray(k) ?: continue
+                        for (j in 0 until arr.length()) {
+                            val b = arr.optString(j, "").trim().toLongOrNull() ?: continue
+                            insertLink(db, a, b)
+                        }
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            } catch (e: Exception) {
+            }
+        }
+        folderPrefs.edit().putBoolean("links_moved", true).commit()
     }
 
     private fun insert(db: SQLiteDatabase, n: Note) {
