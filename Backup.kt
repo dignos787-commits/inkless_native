@@ -64,21 +64,24 @@ internal object InklessIO {
     private val HUES = intArrayOf(209, 338, 36, 261, 359, 179, 139, 23)
 
     private fun treePrefs(c: Context) = c.getSharedPreferences("inkless_tree", Context.MODE_PRIVATE)
-    private fun linkPrefs(c: Context) = c.getSharedPreferences("inkless_links", Context.MODE_PRIVATE)
-
     private fun isoNow(): String {
         val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
         f.timeZone = TimeZone.getTimeZone("UTC")
         return f.format(Date())
     }
 
-    private fun linksObject(context: Context): JSONObject {
-        val raw = linkPrefs(context).getString("links_v1", null) ?: return JSONObject()
-        return try {
-            JSONObject(raw)
-        } catch (e: Exception) {
-            JSONObject()
+    // The links field of the format: an object of note id -> the ids it is linked to,
+    // the shape the old web app wrote and reads. A link is kept once in the table, so it
+    // is written from both ends here: the old app expects each note to list its own.
+    private fun linksOf(store: Store): JSONObject {
+        val heads = HashMap<Long, MutableList<String>>()
+        for ((a, b) in store.allLinks()) {
+            heads.getOrPut(a) { ArrayList() }.add(b.toString())
+            heads.getOrPut(b) { ArrayList() }.add(a.toString())
         }
+        val out = JSONObject()
+        for ((id, list) in heads) out.put(id.toString(), JSONArray(list))
+        return out
     }
 
     private fun colorIndexOf(v: Any?): Int {
@@ -154,7 +157,7 @@ internal object InklessIO {
         root.put("saved", isoNow())
         root.put("notes", narr)
         root.put("folders", farr)
-        root.put("links", linksObject(context))
+        root.put("links", linksOf(store))
         return root.toString()
     }
 
@@ -267,32 +270,32 @@ internal object InklessIO {
             }
         }
 
-        // ---- note to note links (kept for the graph view) ----
+        // ---- note to note links ----
+        // The same "links" object the old web app wrote: id -> the ids it is linked to.
+        // A file may name a link from one end only, so each pair is taken once, with the
+        // smaller id first, and the whole set goes into the links table in one go.
         var linkCount = 0
-        val links = linksObject(context)
-        val inLinks = root?.optJSONObject("links")
-        if (inLinks != null) {
+        val pairs = ArrayList<Pair<Long, Long>>()
+        val seen = HashSet<String>()
+        root?.optJSONObject("links")?.let { inLinks ->
             for (k in inLinks.keys()) {
+                val a = idOf(k)
+                if (a <= 0L) continue
                 val arr = inLinks.optJSONArray(k) ?: continue
-                val nk = idOf(k).toString()
-                val cur = links.optJSONArray(nk) ?: JSONArray()
-                val have = HashSet<String>()
-                for (j in 0 until cur.length()) have.add(cur.optString(j, ""))
-                var touched = false
                 for (j in 0 until arr.length()) {
                     val t = arr.optString(j, "").trim()
                     if (t.isEmpty() || t == "null") continue
-                    val tid = idOf(t).toString()
-                    if (have.add(tid)) {
-                        cur.put(tid)
-                        linkCount++
-                        touched = true
-                    }
+                    val b = idOf(t)
+                    if (b <= 0L || b == a) continue
+                    val lo = if (a < b) a else b
+                    val hi = if (a < b) b else a
+                    if (!seen.add(lo.toString() + ":" + hi)) continue
+                    pairs.add(lo to hi)
+                    linkCount++
                 }
-                if (touched) links.put(nk, cur)
             }
-            linkPrefs(context).edit().putString("links_v1", links.toString()).apply()
         }
+        store.importLinks(pairs)
 
         store.bulkUpsert(writes)
         store.saveFolders(fById.values.toList())
