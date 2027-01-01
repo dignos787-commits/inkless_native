@@ -2,8 +2,10 @@ package inkless.pilot
 // MAIN V6: the tabs slide, the folders keep their state, and a cold start draws the
 // last home page from disk instead of a blank screen
 
+import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,6 +26,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -34,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -98,14 +102,15 @@ class MainActivity : ComponentActivity() {
             // is a page to draw, so a first launch does nothing extra here.
             Warm.folders = Store(this).loadFolders()
         }
-        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        // the theme picked in Profile, or the phone's own light and dark until one is
+        // picked: this is what the bars and the window behind the first frame use
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val bar = if (dark) 0xFF0C0C0E.toInt() else 0xFFF6F8FA.toInt()
-        window.statusBarColor = bar
-        window.navigationBarColor = bar
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
+        val ink = InkTheme.of(InkTheme.resolve(InkTheme.read(this), systemDark))
+        InkTheme.bars(this, ink)
+        // the window behind the first frame is the page's own colour, so a cold start
+        // does not flash another shade before the notes are drawn
+        window.setBackgroundDrawable(ColorDrawable(ink.bg.toArgb()))
         val store = Store(this)
         setContent { InklessApp(store) }
     }
@@ -272,10 +277,15 @@ private object HomeCache {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InklessApp(store: Store) {
-    val dark = isSystemInDarkTheme()
     val context = LocalContext.current
     val ui = remember { context.getSharedPreferences("inkless_ui", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+    // THEME_SYSTEM until he picks one in Profile, so a phone in dark mode keeps opening
+    // on the same black pages it always did
+    var themeChoice by remember { mutableStateOf(InkTheme.read(context)) }
+    val themeId = InkTheme.resolve(themeChoice, isSystemInDarkTheme())
+    val ink = InkTheme.of(themeId)
+    val dark = ink.dark
 
     // what the last visit left behind, read once at the start of this one
     val warm = remember { Warm.page }
@@ -370,11 +380,11 @@ fun InklessApp(store: Store) {
         }
     }
 
-    val bg = if (dark) Color(0xFF0C0C0E) else Color(0xFFF6F8FA)
-    val fg = if (dark) Color(0xFFECEEF2) else Color(0xFF1A1C1F)
-    val muted = if (dark) Color(0xFF9AA3AD) else Color(0xFF5F6368)
-    val cardBg = if (dark) Color(0xFF17181B) else Color(0xFFFFFFFF)
-    val cardBrd = if (dark) Color(0xFF2B2D31) else Color(0xFFE2E6EA)
+    val bg = ink.bg
+    val fg = ink.fg
+    val muted = ink.muted
+    val cardBg = ink.card
+    val cardBrd = ink.cardBorder
 
     // the spinner is not shown straight away: a first page that arrives quickly is
     // drawn without one, so reopening the app goes from the last frame to the notes
@@ -476,7 +486,10 @@ fun InklessApp(store: Store) {
         }
     }
 
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+    // the bars follow the page, and a change of theme repaints them without a restart
+    LaunchedEffect(themeId) { InkTheme.bars(context as? Activity, ink) }
+    CompositionLocalProvider(LocalInk provides ink) {
+    MaterialTheme(colorScheme = InkTheme.scheme(ink)) {
         Box(Modifier.fillMaxSize().background(bg)) {
             if (loaded) {
             Scaffold(containerColor = bg) { pad ->
@@ -547,6 +560,8 @@ fun InklessApp(store: Store) {
                             noteCount = allNotes,
                             folderCount = folders.size,
                             dark = dark,
+                            themeId = themeId,
+                            onTheme = { id -> themeChoice = id; InkTheme.save(context, id) },
                             fg = fg,
                             muted = muted,
                             cardBg = cardBg,
@@ -569,7 +584,7 @@ fun InklessApp(store: Store) {
 
             } else if (slow) {
                 // only a load that is genuinely taking a while shows this
-                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color(0xFF0A84FF))
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = ink.accent)
             }
 
             if (editorOpen) {
@@ -619,5 +634,6 @@ fun InklessApp(store: Store) {
                 )
             }
         }
+    }
     }
 }
