@@ -350,6 +350,8 @@ internal fun MorePage(
     noteCount: Int,
     folderCount: Int,
     dark: Boolean,
+    themeId: Int,
+    onTheme: (Int) -> Unit,
     fg: Color,
     muted: Color,
     cardBg: Color,
@@ -357,6 +359,7 @@ internal fun MorePage(
     onRestored: (List<Note>, List<Folder>) -> Unit
 ) {
     var backupOpen by remember { mutableStateOf(false) }
+    var lookOpen by remember { mutableStateOf(false) }
 
     if (backupOpen) {
         BackHandler { backupOpen = false }
@@ -367,6 +370,17 @@ internal fun MorePage(
             cardBrd = cardBrd,
             onBack = { backupOpen = false },
             onRestored = onRestored
+        )
+    } else if (lookOpen) {
+        BackHandler { lookOpen = false }
+        AppearancePage(
+            themeId = themeId,
+            onTheme = onTheme,
+            fg = fg,
+            muted = muted,
+            cardBg = cardBg,
+            cardBrd = cardBrd,
+            onBack = { lookOpen = false }
         )
     } else {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -390,9 +404,9 @@ internal fun MorePage(
                     Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF3F74D6).copy(alpha = 0.16f)),
+                        .background(LocalInk.current.iconBg),
                     contentAlignment = Alignment.Center
-                ) { PersonGlyph(Color(0xFF6E9BE8), 22) }
+                ) { PersonGlyph(LocalInk.current.iconFg, 22) }
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("Inkless", color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -405,15 +419,150 @@ internal fun MorePage(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { if (row == "Backup & restore") backupOpen = true }
+                        .clickable {
+                            when (row) {
+                                "Backup & restore" -> backupOpen = true
+                                "Appearance" -> lookOpen = true
+                            }
+                        }
                         .padding(vertical = 15.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(row, color = fg, fontSize = 15.sp)
                     Spacer(Modifier.weight(1f))
+                    if (row == "Appearance") {
+                        Text(InkTheme.name(themeId), color = muted, fontSize = 13.sp)
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Chev(fg.copy(alpha = 0.5f))
                 }
             }
+        }
+    }
+}
+
+// ============================ appearance page ============================
+// Three looks, each shown as a small page of itself, so the choice is made by looking
+// rather than by reading a name. The one in use carries the tick.
+
+@Composable
+private fun AppearancePage(
+    themeId: Int,
+    onTheme: (Int) -> Unit,
+    fg: Color,
+    muted: Color,
+    cardBg: Color,
+    cardBrd: Color,
+    onBack: () -> Unit
+) {
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) { BLine(I_BACK, fg, 20, 2f) }
+                Spacer(Modifier.width(4.dp))
+                Text("Appearance", color = fg, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            ThemeOption(
+                name = "Light",
+                sub = "White pages, the way Inkless looks in daylight",
+                look = InkLight,
+                picked = themeId == THEME_LIGHT,
+                fg = fg, muted = muted, cardBg = cardBg, cardBrd = cardBrd
+            ) { onTheme(THEME_LIGHT) }
+            Spacer(Modifier.height(10.dp))
+            ThemeOption(
+                name = "Dark",
+                sub = "Black pages with bright text",
+                look = InkDark,
+                picked = themeId == THEME_DARK,
+                fg = fg, muted = muted, cardBg = cardBg, cardBrd = cardBrd
+            ) { onTheme(THEME_DARK) }
+            Spacer(Modifier.height(10.dp))
+            ThemeOption(
+                name = "Keep dark",
+                sub = "Soft grey pages and lighter cards, easier on the eyes than black",
+                look = InkKeep,
+                picked = themeId == THEME_KEEP,
+                fg = fg, muted = muted, cardBg = cardBg, cardBrd = cardBrd
+            ) { onTheme(THEME_KEEP) }
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "The choice is kept when the app closes. Until one is picked, Inkless follows the phone's light and dark setting.",
+                color = muted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+            Spacer(Modifier.height(30.dp))
+        }
+    }
+}
+
+@Composable
+private fun ThemeOption(
+    name: String,
+    sub: String,
+    look: InkColors,
+    picked: Boolean,
+    fg: Color,
+    muted: Color,
+    cardBg: Color,
+    cardBrd: Color,
+    onClick: () -> Unit
+) {
+    val accent = LocalInk.current.accent
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cardBg)
+            .border(if (picked) 2.dp else 1.dp, if (picked) accent else cardBrd, shape)
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // a tiny page of that theme: its background, one of its cards, its accent
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(look.bg)
+                .border(1.dp, look.cardBorder, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Box(
+                    Modifier.size(26.dp, 9.dp).clip(RoundedCornerShape(3.dp)).background(look.card)
+                )
+                Box(
+                    Modifier.size(18.dp, 9.dp).clip(RoundedCornerShape(3.dp))
+                        .background(look.accent.copy(alpha = 0.75f))
+                )
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(sub, color = muted, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        if (picked) {
+            Spacer(Modifier.width(8.dp))
+            Text("\u2713", color = accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -554,7 +703,7 @@ private fun BackupPage(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     status,
-                    color = if (failed) Color(0xFFD9534F) else Color(0xFF0A84FF),
+                    color = if (failed) LocalInk.current.danger else LocalInk.current.accent,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 )
@@ -564,7 +713,7 @@ private fun BackupPage(
 
         if (busy.isNotEmpty()) {
             Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
+                Modifier.fillMaxSize().background(LocalInk.current.scrim),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -575,7 +724,7 @@ private fun BackupPage(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     CircularProgressIndicator(
-                        color = Color(0xFF0A84FF),
+                        color = LocalInk.current.accent,
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(32.dp)
                     )
@@ -613,9 +762,9 @@ private fun ActionCard(
             Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF3F74D6).copy(alpha = 0.16f)),
+                .background(LocalInk.current.iconBg),
             contentAlignment = Alignment.Center
-        ) { BLine(icon, Color(0xFF6E9BE8), 22) }
+        ) { BLine(icon, LocalInk.current.iconFg, 22) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
