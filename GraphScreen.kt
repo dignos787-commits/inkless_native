@@ -122,6 +122,8 @@ private const val PROMOTE_MAX = 700
 // the three switches are remembered in the app's own UI preferences, the same file the
 // sort order is kept in
 private const val UI_PREFS = "inkless_ui"
+// where the Folders page keeps which folder sits inside which, one entry per subfolder
+private const val TREE_PREFS = "inkless_tree"
 private const val KEY_SHOW = "graph_show"
 private const val KEY_MAP = "graph_map"
 private const val KEY_SAVED = "graph_saved"
@@ -258,13 +260,16 @@ private fun buildGraph(
     clusters: List<Cluster>, map: Boolean, show: String, saved: Boolean,
     folderColors: Map<String, Color>, tall: Float,
     headGrey: Color, noteGrey: Color,
-    noteLinksIn: List<Pair<Long, Long>>
+    noteLinksIn: List<Pair<Long, Long>>,
+    parents: Map<Long, Long>
 ): Graph {
     val nodes = ArrayList<Node>()
     val links = ArrayList<Pair<Node, Node>>()
     val placed = ArrayList<Triple<Float, Float, Float>>()
     // a note's id to the dot drawn for it, so a link can find both of its ends
     val byId = HashMap<Long, Node>()
+    // each folder's own square, so a subfolder can be joined to the folder it sits in
+    val headOf = HashMap<Long, Node>()
     var mapY = 0f
     for (cluster in clusters) {
         val folder = cluster.name
@@ -289,6 +294,7 @@ private fun buildGraph(
             placed.add(Triple(x, y, radius))
         }
         val head = if (show != "Notes") Node(x, y, folder, folderColor, true).also { nodes.add(it) } else null
+        if (head != null) headOf[cluster.key] = head
         val made = ArrayList<Node>()
         rows.forEachIndexed { i, item ->
             val d = 17f * sqrt(i + 1.5f)
@@ -302,6 +308,14 @@ private fun buildGraph(
             else if (!map && i > 0) links.add(made[(i - 1) / 4] to node)
         }
         if (map) mapY += height + 26f
+    }
+    // a folder is joined to the folder it sits inside, and to that one only: two folders
+    // that have nothing to do with each other are never drawn joined. A note is joined to
+    // the note it is linked to, which is the note-to-note pass below.
+    for ((child, parent) in parents) {
+        val a = headOf[child] ?: continue
+        val b = headOf[parent] ?: continue
+        links.add(a to b)
     }
     val noteLinks = ArrayList<Pair<Node, Node>>()
     for ((a, b) in noteLinksIn) {
@@ -328,6 +342,7 @@ private class Built(
     val headGrey: Color,
     val noteGrey: Color,
     val linkPairs: List<Pair<Long, Long>>,
+    val parents: Map<Long, Long>,
     val graph: Graph
 )
 
@@ -347,21 +362,22 @@ private fun builtGraph(
     tall: Float,
     headGrey: Color,
     noteGrey: Color,
-    linkPairs: List<Pair<Long, Long>>
+    linkPairs: List<Pair<Long, Long>>,
+    parents: Map<Long, Long>
 ): Graph {
     val c = LayoutCache.last
     if (c != null && c.notes === notes && c.from == from && c.to == to && c.folders === folders &&
         c.map == map && c.show == show && c.saved == saved && c.folderColors === folderColors &&
         c.tall == tall && c.headGrey == headGrey && c.noteGrey == noteGrey &&
-        c.linkPairs === linkPairs
+        c.linkPairs === linkPairs && c.parents === parents
     ) return c.graph
     val g = buildGraph(
         clustersFor(notes, from, to, folders), map, show, saved, folderColors, tall,
-        headGrey, noteGrey, linkPairs
+        headGrey, noteGrey, linkPairs, parents
     )
     LayoutCache.last = Built(
         notes, from, to, folders, map, show, saved, folderColors, tall, headGrey, noteGrey,
-        linkPairs, g
+        linkPairs, parents, g
     )
     return g
 }
@@ -462,10 +478,20 @@ fun GraphScreen(
     val tall = if (size.width > 0) (size.height.toFloat() / size.width).coerceIn(1f, 2f) else 1.6f
     val headGrey = text.copy(alpha = 0.85f)
     val noteGrey = muted
-    val graph = remember(notes, range, folders, map, show, saved, folderColors, tall, headGrey, noteGrey, links) {
+    // which folder sits inside which, read the same way the Folders page reads it
+    val parents = remember(folders, folders.size) {
+        val out = HashMap<Long, Long>(folders.size * 2)
+        val tree = ctx.getSharedPreferences(TREE_PREFS, Context.MODE_PRIVATE)
+        for ((k, v) in tree.all) {
+            val id = k.toLongOrNull() ?: continue
+            if (v is Long && v != 0L && v != id) out[id] = v
+        }
+        out
+    }
+    val graph = remember(notes, range, folders, map, show, saved, folderColors, tall, headGrey, noteGrey, links, parents) {
         builtGraph(
             notes, range.first, range.second, folders, map, show, saved, folderColors, tall,
-            headGrey, noteGrey, links
+            headGrey, noteGrey, links, parents
         )
     }
     // the gesture handler below is started once and never restarted, so it reads the
