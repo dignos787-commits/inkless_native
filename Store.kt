@@ -34,7 +34,11 @@ data class GraphNote(
     val title: String,
     val color: Int,
     val pinned: Boolean,
-    val folderId: Long
+    val folderId: Long,
+    // when the note was last saved. The graph orders by the id, which is the millis the
+    // note was made, and carries this one for anything that wants the edited time too.
+    // It has a default so the folder read below and the old graph can build one as before.
+    val updated: Long = 0L
 )
 
 // how the home list is ordered
@@ -156,14 +160,16 @@ class Store(context: Context) {
         }
     }
 
-    // Every note, for the graph: five columns, no bodies. The graph draws a dot and a
+    // Every note, for the graph: six columns, no bodies. The graph draws a dot and a
     // title for each note and never shows the text, so reading the text of a hundred
-    // thousand notes would cost tens of megabytes to draw nothing.
+    // thousand notes would cost tens of megabytes to draw nothing. The id is the millis
+    // the note was made and the updated is the millis it was last saved: the graph orders
+    // its dots newest first by the id.
     fun graphNotes(): List<GraphNote> = synchronized(lock) {
         ensureReady()
         val out = ArrayList<GraphNote>()
         db().readableDatabase.rawQuery(
-            "SELECT id,title,color,pinned,folderId FROM notes", emptyArray()
+            "SELECT id,title,color,pinned,folderId,updated FROM notes", emptyArray()
         ).use { c ->
             while (c.moveToNext()) out.add(graphRow(c))
         }
@@ -175,7 +181,7 @@ class Store(context: Context) {
         ensureReady()
         val out = ArrayList<GraphNote>(if (limit < 512) limit else 512)
         db().readableDatabase.rawQuery(
-            "SELECT id,title,color,pinned,folderId FROM notes WHERE folderId=? " +
+            "SELECT id,title,color,pinned,folderId,updated FROM notes WHERE folderId=? " +
                 "ORDER BY pinned DESC, updated DESC LIMIT $limit",
             arrayOf(folderId.toString())
         ).use { c ->
@@ -185,7 +191,8 @@ class Store(context: Context) {
     }
 
     private fun graphRow(c: Cursor) = GraphNote(
-        c.getLong(0), c.getString(1) ?: "", c.getInt(2), c.getInt(3) == 1, c.getLong(4)
+        c.getLong(0), c.getString(1) ?: "", c.getInt(2), c.getInt(3) == 1, c.getLong(4),
+        c.getLong(5)
     )
 
     // every note, for the backup file only
